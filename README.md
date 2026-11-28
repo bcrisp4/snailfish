@@ -20,10 +20,6 @@ Snailfish live deeper than any other fish on record, more than 8,000 m down in o
 
 See [DESIGN.md](DESIGN.md) for the design and [PROTOCOL.md](PROTOCOL.md) for the exact bytes.
 
-## Run a relay
-
-Follow [docs/self-host.md](docs/self-host.md). It sets up the relay and a Caddy proxy with Docker Compose.
-
 ## Develop
 
 1. Install [mise](https://mise.jdx.dev) and [rustup](https://rustup.rs).

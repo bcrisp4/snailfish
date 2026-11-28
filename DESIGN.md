@@ -838,7 +838,7 @@ The demo client is a Python CLI on the Python binding. It uses the integration l
 After M7, and before the first public release:
 
 8. M8: log compaction. The scope is the snapshot record, `export_state`, `import_state` and `can_import` in the demo app, snapshot acceptance, the frontier, stubs on the relay and on each device, and the "blocks compaction" marker on the user page. A test with a snapshot that does not decrypt keeps every change in full. Demo: device A writes 10,000 changes and a snapshot, and the relay storage for the space drops. Scenario S5 runs with a snapshot. A new device syncs from the snapshot. A device that is offline while the relay replaces records with stubs imports the snapshot and keeps its outbox edits.
-9. M9: operations and packages. The scope is the space export and import, the fork repair procedure, the metrics endpoint, the Prometheus rules file, the sample proxy configuration, self-host docs and a published Python package. Demo: an alert from a full quota, a space moved to a new relay through an export, a fork repair, and a fresh install from the published docs.
+9. M9: operations and packages. The scope is the space export and import, the fork repair procedure, the metrics endpoint, the Prometheus rules file, the sample proxy configuration and a published Python package. Demo: an alert from a full quota, a space moved to a new relay through an export, and a fork repair.
 
 ## Open issues
 

@@ -1,4 +1,4 @@
-# The relay and a Caddy reverse proxy on one host (docs/self-host.md).
+# The relay and a Caddy reverse proxy on one host.
 #
 # Caddy gets the TLS certificate for SNAILFISH_DOMAIN and forwards each
 # request to the relay. The relay trusts X-Forwarded-For only from the fixed
