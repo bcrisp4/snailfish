@@ -102,14 +102,14 @@ jobs:
             org.opencontainers.image.title=snailfish-relay
             org.opencontainers.image.description=The Snailfish relay. It stores encrypted sync data and cannot read it.
             org.opencontainers.image.licenses=MIT OR Apache-2.0
-            org.opencontainers.image.documentation=https://github.com/${{ github.repository }}/blob/main/docs/self-host.md
+            org.opencontainers.image.documentation=https://github.com/${{ github.repository }}/blob/main/README.md#container-image
             org.opencontainers.image.created={{commit_date 'YYYY-MM-DDTHH:mm:ss[Z]'}}
             org.opencontainers.image.version=${{ steps.pin.outputs.version }}
           annotations: |
             org.opencontainers.image.title=snailfish-relay
             org.opencontainers.image.description=The Snailfish relay. It stores encrypted sync data and cannot read it.
             org.opencontainers.image.licenses=MIT OR Apache-2.0
-            org.opencontainers.image.documentation=https://github.com/${{ github.repository }}/blob/main/docs/self-host.md
+            org.opencontainers.image.documentation=https://github.com/${{ github.repository }}/blob/main/README.md#container-image
             org.opencontainers.image.created={{commit_date 'YYYY-MM-DDTHH:mm:ss[Z]'}}
             org.opencontainers.image.version=${{ steps.pin.outputs.version }}
 

@@ -40,8 +40,6 @@ flowchart LR
 
 ## Quick start
 
-To run a relay, follow [docs/self-host.md](docs/self-host.md). It sets up the relay and a Caddy proxy with Docker Compose.
-
 To use the engine from Python 3.13 or later, install the package:
 
 ```bash
@@ -123,7 +121,6 @@ Each result covers only its stated scope. [specs/README.md](specs/README.md) giv
 | --- | --- |
 | [DESIGN.md](DESIGN.md) | Goals, design decisions and milestones |
 | [PROTOCOL.md](PROTOCOL.md) | The exact bytes of each record and request |
-| [docs/self-host.md](docs/self-host.md) | Relay setup, backups and monitoring |
 | [docs/release.md](docs/release.md) | The release procedure |
 | [CHANGELOG.md](CHANGELOG.md) | Changes in each release |
 | [SECURITY.md](SECURITY.md) | How to report a vulnerability |
