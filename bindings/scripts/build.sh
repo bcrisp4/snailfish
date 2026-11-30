@@ -56,7 +56,27 @@ case "${1:-}" in
     args=()
     for t in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do
       $CARGO build -p snailfish-bindings --lib --release --target "$t"
-      args+=(-library "$TARGET_DIR/$t/release/libsnailfish.a" -headers "$gen/headers")
+      # An app links this static library into its own image, so each global
+      # symbol of the library is global in the app. The bundled SQLite then
+      # replaces a part of the system SQLite for the other code in the app,
+      # and that code crashes. Link the library into one object file in
+      # which only the binding symbols stay global.
+      case "$t" in
+        aarch64-apple-ios) sdk=iphoneos platform="ios $IPHONEOS_DEPLOYMENT_TARGET" ;;
+        aarch64-apple-ios-sim) sdk=iphonesimulator platform="ios-simulator $IPHONEOS_DEPLOYMENT_TARGET" ;;
+        aarch64-apple-darwin) sdk=macosx platform="macos $MACOSX_DEPLOYMENT_TARGET" ;;
+      esac
+      mkdir -p "$STAGE/$t"
+      # shellcheck disable=SC2086 # $platform holds two arguments.
+      xcrun --sdk "$sdk" ld -r -arch arm64 -platform_version $platform "$(xcrun --sdk "$sdk" --show-sdk-version)" \
+        -all_load "$TARGET_DIR/$t/release/libsnailfish.a" \
+        -exported_symbol '_uniffi_snailfish_*' -exported_symbol '_ffi_snailfish_*' -o "$STAGE/$t/snailfish.o"
+      xcrun libtool -static -o "$STAGE/$t/libsnailfish.a" "$STAGE/$t/snailfish.o"
+      if nm -gU "$STAGE/$t/libsnailfish.a" | grep -v -e ' _uniffi_snailfish_' -e ' _ffi_snailfish_' | grep -q ' [A-Z] '; then
+        echo "FAIL: libsnailfish.a for $t has a global symbol that is not a binding symbol"
+        exit 1
+      fi
+      args+=(-library "$STAGE/$t/libsnailfish.a" -headers "$gen/headers")
     done
     xcodebuild -create-xcframework "${args[@]}" -output "$STAGE/Snailfish.xcframework"
     # Every step succeeded. Replace the package outputs together. SwiftPM

@@ -14,6 +14,10 @@ A tag `v<version>` makes a GitHub release with the notes of its section. The Pyt
 
 - The relay image runs as the numeric user `65532:65532` on distroless Debian 13, with a smaller LTO build of the binary.
 
+### Fixed
+
+- The Swift binding no longer replaces the system SQLite for the other code of an app. The static library kept the symbols of its bundled SQLite global, so an app that also used the system SQLite crashed.
+
 ## [0.1.0] - 2026-11-08
 
 The first release. The protocol and the formats can change before 1.0.
