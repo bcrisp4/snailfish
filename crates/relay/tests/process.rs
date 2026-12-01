@@ -50,6 +50,7 @@ fn serve_answers_health_and_the_health_command_reports_failure() {
             .args(["--listen", &format!("127.0.0.1:{port}")])
             .args(["--metrics-listen", &format!("127.0.0.1:{mport}")])
             .args(["--authority", "relay.test"])
+            .env("SNAILFISH_LOG_FORMAT", "json")
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -79,6 +80,35 @@ fn serve_answers_health_and_the_health_command_reports_failure() {
     assert!(!health(&format!("http://127.0.0.1:{port}/metrics")));
     assert!(!health(&format!("http://127.0.0.1:{mport}/v1/health")));
     assert!(!health("https://127.0.0.1/v1/health"));
+    // DESIGN.md "Logging": a container stop sends SIGTERM. Without this, a
+    // relay could start and stop with no line in the journal, and the
+    // operator could not tell a crash from a stop.
+    let pid = server.0.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut server.0.stderr.take().unwrap(), &mut err).unwrap();
+    assert!(server.0.wait().unwrap().success(), "{err}");
+    let events: Vec<serde_json::Value> = err
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect();
+    let started = events
+        .iter()
+        .find(|e| e["message"] == "relay started")
+        .unwrap_or_else(|| panic!("no start event in {err}"));
+    assert_eq!(started["level"], "INFO");
+    assert_eq!(started["listen"], format!("127.0.0.1:{port}"));
+    assert_eq!(started["metrics_listen"], format!("127.0.0.1:{mport}"));
+    assert!(
+        events.iter().any(|e| e["message"] == "relay stopped"),
+        "no stop event in {err}"
+    );
 }
 
 /// Without this, an empty `SNAILFISH_AUTHORITY` would start a relay whose

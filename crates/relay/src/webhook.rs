@@ -239,12 +239,26 @@ pub async fn run(relay: Relay) {
         let work = tokio::task::spawn_blocking(move || {
             let now = (r.config().clock)();
             let mut out = Vec::new();
-            for t in r.tenant_ids().unwrap_or_default() {
+            // The loop runs every SEND_EVERY. A fault that stays logs only on
+            // the alert pass, so it does not flood the log.
+            let tenants = r.tenant_ids().unwrap_or_else(|e| {
                 if check {
-                    let _ = r.queue_alerts(&t, now);
+                    tracing::error!(error = %e, "webhook: the tenant list failed");
                 }
-                if let Ok(Some(q)) = r.next_webhook(&t) {
-                    out.push((t, q));
+                Vec::new()
+            });
+            for t in tenants {
+                if check && let Err(e) = r.queue_alerts(&t, now) {
+                    tracing::error!(error = %e, tenant = %t, "webhook: the alert check failed");
+                }
+                match r.next_webhook(&t) {
+                    Ok(Some(q)) => out.push((t, q)),
+                    Ok(None) => {}
+                    Err(e) => {
+                        if check {
+                            tracing::error!(error = %e, tenant = %t, "webhook: the queue read failed");
+                        }
+                    }
                 }
             }
             out
@@ -252,13 +266,23 @@ pub async fn run(relay: Relay) {
         .await
         .unwrap_or_default();
         for (tenant, q) in work {
+            // The URL is a secret of the user, so the log never holds it.
             let result = match send(&q.url, &q.text, relay.config().webhook_hosts.clone()).await {
                 Ok(code) => format!("HTTP {code}"),
-                Err(e) => format!("failed: {e}"),
+                Err(e) => {
+                    tracing::warn!(error = %e, tenant = %tenant, "webhook: a delivery failed");
+                    format!("failed: {e}")
+                }
             };
             let r = relay.clone();
-            let _ =
-                tokio::task::spawn_blocking(move || r.webhook_sent(&tenant, q.seq, &result)).await;
+            let t = tenant.clone();
+            match tokio::task::spawn_blocking(move || r.webhook_sent(&t, q.seq, &result)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    tracing::error!(error = %e, tenant = %tenant, "webhook: the result write failed");
+                }
+                Err(e) => tracing::error!(error = %e, "webhook: the result task failed"),
+            }
         }
         tokio::time::sleep(SEND_EVERY).await;
     }

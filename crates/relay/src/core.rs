@@ -264,17 +264,28 @@ fn internal() -> ApiError {
     api(500, "internal", "the relay failed")
 }
 
+/// An `internal` refusal whose cause goes to the operator log only
+/// (DESIGN.md "Logging").
+fn internal_from(cause: impl fmt::Display) -> ApiError {
+    tracing::error!(error = %cause, "internal error");
+    internal()
+}
+
+fn storage_error(cause: impl fmt::Display) -> ApiError {
+    crate::metrics::STORAGE_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tracing::error!(error = %cause, "storage error");
+    internal()
+}
+
 impl From<StoreError> for ApiError {
-    fn from(_: StoreError) -> Self {
-        crate::metrics::STORAGE_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        internal()
+    fn from(e: StoreError) -> Self {
+        storage_error(e)
     }
 }
 
 impl From<rusqlite::Error> for ApiError {
-    fn from(_: rusqlite::Error) -> Self {
-        crate::metrics::STORAGE_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        internal()
+    fn from(e: rusqlite::Error) -> Self {
+        storage_error(e)
     }
 }
 
@@ -1079,7 +1090,7 @@ impl Relay {
         }
         let last = rows.last().map_or(after, |(p, _)| *p);
         let has_more = last < head.position;
-        let body = wire::fetch_response(&rows, &head, has_more, hold).map_err(|_| internal())?;
+        let body = wire::fetch_response(&rows, &head, has_more, hold).map_err(internal_from)?;
         Ok((200, body))
     }
 
@@ -1203,7 +1214,7 @@ impl Relay {
                         "another device holds a repair session",
                     ));
                 }
-                let c = chain.ok_or_else(internal)?;
+                let c = chain.ok_or_else(|| internal_from("the repair has no chain check"))?;
                 chain_result(&c)?;
                 // A start replaces the session of the same device and an
                 // expired session, with their staged entries.
@@ -1218,7 +1229,7 @@ impl Relay {
                         "the chunk does not continue a live session of this device",
                     ));
                 };
-                let c = chain.ok_or_else(internal)?;
+                let c = chain.ok_or_else(|| internal_from("the repair has no chain check"))?;
                 chain_result(&c)?;
                 tx.execute(
                     "UPDATE repair SET last_activity = ?1 WHERE session = ?2",

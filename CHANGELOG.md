@@ -9,6 +9,7 @@ A tag `v<version>` makes a GitHub release with the notes of its section. The Pyt
 ### Added
 
 - The relay image on `ghcr.io/bcrisp4/snailfish-relay` for each push to `main`, each release and each release candidate. Each image has a cosign signature, a build provenance attestation and an SBOM.
+- Structured relay logs on stderr with `tracing`. The relay logs its start, its stop, and each error with its cause, also the cause of each `internal` response. `SNAILFISH_LOG` sets the filter, and `SNAILFISH_LOG_FORMAT` selects `text` or `json`. At `debug`, each request logs its method, route pattern, status and duration.
 
 ### Changed
 

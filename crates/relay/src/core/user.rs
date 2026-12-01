@@ -28,8 +28,8 @@ use webauthn_rs::prelude::{
 use webauthn_rs::{Webauthn, WebauthnBuilder};
 
 use super::{
-    ApiError, ApiResult, Config, OpenError, Relay, Reply, Request, api, from_i64, header, internal,
-    random, safe_name, to_i64,
+    ApiError, ApiResult, Config, OpenError, Relay, Reply, Request, api, from_i64, header,
+    internal_from, random, safe_name, to_i64,
 };
 use crate::store::{self, Kind, StoreError};
 
@@ -219,7 +219,7 @@ impl Auth {
 
     fn keep(&self, c: Ceremony, now: u64) -> Result<[u8; 16], ApiError> {
         let id: [u8; 16] = random()?;
-        let mut m = self.ceremonies.lock().map_err(|_| internal())?;
+        let mut m = self.ceremonies.lock().map_err(internal_from)?;
         m.retain(|_, (_, exp)| now < *exp);
         if m.len() >= self.max_ceremonies {
             // Each ceremony lasts the same time, so the oldest expires first.
@@ -235,7 +235,7 @@ impl Auth {
     fn take(&self, id: &str, now: u64) -> Result<Ceremony, ApiError> {
         let bad = || api(403, "bad_passkey", "the ceremony is unknown or expired");
         let id: [u8; 16] = decode_id::<16>(id, "").map_err(|_| bad())?;
-        let mut m = self.ceremonies.lock().map_err(|_| internal())?;
+        let mut m = self.ceremonies.lock().map_err(internal_from)?;
         match m.remove(&id) {
             Some((c, exp)) if now < exp => Ok(c),
             _ => Err(bad()),
@@ -421,7 +421,19 @@ fn user_row(c: &Connection, user_id: &str) -> Result<Option<UserRow>, StoreError
 fn webauthn_uuid(user_id: &str) -> Result<Uuid, ApiError> {
     decode_id::<16>(user_id, "u_")
         .map(Uuid::from_bytes)
-        .map_err(|_| internal())
+        .map_err(internal_from)
+}
+
+/// A JSON fault of a passkey or a ceremony. The serde text can quote the
+/// input, so the log names only the class and the position (DESIGN.md
+/// "Logging").
+fn json_fault(e: &serde_json::Error) -> ApiError {
+    internal_from(format!(
+        "json: {:?} at line {} column {}",
+        e.classify(),
+        e.line(),
+        e.column()
+    ))
 }
 
 fn passkeys_of(c: &Connection, user_id: &str) -> Result<Vec<Passkey>, ApiError> {
@@ -430,7 +442,7 @@ fn passkeys_of(c: &Connection, user_id: &str) -> Result<Vec<Passkey>, ApiError> 
         .query_map(params![user_id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     rows.iter()
-        .map(|j| serde_json::from_str(j).map_err(|_| internal()))
+        .map(|j| serde_json::from_str(j).map_err(|e| json_fault(&e)))
         .collect()
 }
 
@@ -595,11 +607,11 @@ impl Relay {
             .auth
             .webauthn
             .start_passkey_authentication(&keys)
-            .map_err(|_| internal())?;
+            .map_err(internal_from)?;
         let id = self.auth.keep(Ceremony::SignIn { user_id, state }, now)?;
         Ok(options(
             &id,
-            &serde_json::to_value(rcr).map_err(|_| internal())?,
+            &serde_json::to_value(rcr).map_err(|e| json_fault(&e))?,
         ))
     }
 
@@ -637,7 +649,7 @@ impl Relay {
                     tx.execute(
                         "UPDATE passkeys SET passkey = ?1 WHERE cred_id = ?2",
                         params![
-                            serde_json::to_string(&pk).map_err(|_| internal())?,
+                            serde_json::to_string(&pk).map_err(|e| json_fault(&e))?,
                             pk.cred_id().as_slice()
                         ],
                     )?;
@@ -693,7 +705,9 @@ impl Relay {
         invite: Option<[u8; 32]>,
         now: u64,
     ) -> ApiResult<Reply> {
-        let name = user_row(d, user_id)?.ok_or_else(internal)?.name;
+        let name = user_row(d, user_id)?
+            .ok_or_else(|| internal_from("the user of the invite has no row"))?
+            .name;
         let exclude: Vec<_> = passkeys_of(d, user_id)?
             .iter()
             .map(|p| p.cred_id().clone())
@@ -709,7 +723,7 @@ impl Relay {
                 // removed them.
                 (!exclude.is_empty()).then_some(exclude),
             )
-            .map_err(|_| internal())?;
+            .map_err(internal_from)?;
         let id = self.auth.keep(
             Ceremony::Register {
                 user_id: user_id.to_owned(),
@@ -720,7 +734,7 @@ impl Relay {
         )?;
         Ok(options(
             &id,
-            &serde_json::to_value(ccr).map_err(|_| internal())?,
+            &serde_json::to_value(ccr).map_err(|e| json_fault(&e))?,
         ))
     }
 
@@ -791,7 +805,7 @@ impl Relay {
             params![
                 pk.cred_id().as_slice(),
                 user_id,
-                serde_json::to_string(&pk).map_err(|_| internal())?,
+                serde_json::to_string(&pk).map_err(|e| json_fault(&e))?,
                 to_i64(now)?
             ],
         )?;
