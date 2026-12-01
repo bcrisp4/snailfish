@@ -77,7 +77,7 @@ Storage and transport:
 Security and operations:
 
 5. No group key agreement with post-compromise security (for example MLS). Key rotation occurs only on device removal or recovery.
-6. No request traces or detailed request logs. Diagnosis uses aggregate metrics and client-side reports only.
+6. No distributed request traces. Diagnosis uses aggregate metrics, the relay log (see Logging) and client-side reports.
 7. No quota edits in the user page. The relay operator sets quotas in configuration. The user can only see usage.
 
 Client platforms:
@@ -802,9 +802,13 @@ The relay stores the minimum plaintext that routing, the device list, expiry and
 
 ## Logging
 
-- By default, the relay writes no request logs. Logs hold only aggregate counts and error classes.
-- The relay must never log secrets, tokens, request bodies, signatures, QR payloads, full URLs, user identities, IP addresses, or tenant, app or device identifiers.
-- Each new log field needs a review against this list first.
+- `snailfish-relay serve` writes structured log events to stderr with `tracing`. `SNAILFISH_LOG` sets the filter (default `info`). `SNAILFISH_LOG_FORMAT` selects `text` (default) or `json`.
+- At `info`, the relay logs its start, its stop, and each warning and error with its cause. An `internal` response always has an `error` event with the cause.
+- Each request writes one `debug` event with the method, the route pattern, the status and the duration.
+- A log event must never hold user data or personal data: request and response bodies, change content, user names, IP addresses or query strings.
+- A log event must never hold a secret: tokens, keys, invite links, cookies, signatures, QR payloads, webhook URLs or the tenant handle. The tenant handle is a routing credential, so the route pattern replaces each path ID with a placeholder.
+- An error cause can name an internal ID that identifies no person, for example the internal tenant ID of a file path.
+- Each new log field needs a review against these rules first.
 - A reverse proxy in front of the relay logs client IP addresses by default. The sample proxy configurations for Caddy and nginx turn off access logs and pass the original `Host` header.
 - Logs stay on the relay operator's machine. The relay operator sets retention (suggested: 14 days).
 

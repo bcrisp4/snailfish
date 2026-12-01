@@ -100,6 +100,8 @@ docker run -d --read-only --cap-drop ALL --security-opt no-new-privileges \
   ghcr.io/bcrisp4/snailfish-relay@<digest>
 ```
 
+The relay writes structured logs to stderr. `SNAILFISH_LOG` sets the filter (default `warn,snailfish_relay=info`). `SNAILFISH_LOG_FORMAT=json` writes one JSON object for each event. DESIGN.md "Logging" lists what a log event can hold.
+
 ## Verification
 
 Formal models in [specs](specs) define the protocol behaviour. The Rust implementation must agree with them.

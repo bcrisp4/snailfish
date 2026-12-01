@@ -8,10 +8,11 @@
 //! [`http`] is the thin HTTP edge. Each handler calls the core once, inside
 //! `spawn_blocking`. [`ops`] holds the operator commands: backup, restore
 //! and the restore hold. [`webhook`] sends the user webhooks. [`metrics`]
-//! holds the operator metrics.
+//! holds the operator metrics. [`logging`] sets up the structured logs.
 
 pub mod core;
 pub mod http;
+pub mod logging;
 pub mod metrics;
 pub mod ops;
 pub mod store;

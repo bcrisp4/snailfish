@@ -31,6 +31,14 @@ tokio = { version = "1", features = [
   "time",
 ] }
 tower = { version = "0.5", features = ["limit"] }
+# Structured logs of `serve` (DESIGN.md "Logging").
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = [
+  "env-filter",
+  "fmt",
+  "json",
+  "std",
+] }
 data-encoding = "2"
 hmac = "0.13"
 http = "1"

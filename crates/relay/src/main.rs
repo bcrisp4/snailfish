@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use snailfish_relay::core::{Config, OpenError, Quotas, Relay};
 use snailfish_relay::http::router;
+use snailfish_relay::logging::{self, Format};
 use snailfish_relay::ops;
 
 #[derive(Parser)]
@@ -146,6 +147,13 @@ struct ServeArgs {
     /// (DESIGN.md "Monitoring and alerting").
     #[arg(long, env = "SNAILFISH_METRICS_LISTEN", default_value = "")]
     metrics_listen: String,
+    /// The log filter in the `tracing` `EnvFilter` syntax, for example
+    /// `debug` (DESIGN.md "Logging").
+    #[arg(long, env = "SNAILFISH_LOG", default_value = logging::DEFAULT_FILTER)]
+    log: String,
+    /// The log line format.
+    #[arg(long, env = "SNAILFISH_LOG_FORMAT", value_enum, default_value_t = Format::Text)]
+    log_format: Format,
 }
 
 impl ServeArgs {
@@ -214,6 +222,15 @@ fn fail(msg: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// A failure of `serve`, after the log starts.
+fn fatal(msg: &str) -> ExitCode {
+    tracing::error!("{msg}");
+    ExitCode::FAILURE
+}
+
+const NEED_AUTHORITY: &str =
+    "set --authority or SNAILFISH_AUTHORITY: the relay does not start without it";
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -237,8 +254,6 @@ async fn main() -> ExitCode {
         }
         c
     };
-    let need_authority =
-        || fail("set --authority or SNAILFISH_AUTHORITY: the relay does not start without it");
     match cli.command {
         Command::User { action } => user_command(authority.as_deref(), &config, action),
         Command::Quota {
@@ -300,14 +315,17 @@ async fn main() -> ExitCode {
             }
         }
         Command::Serve(args) => {
+            if let Err(e) = logging::init(&args.log, args.log_format) {
+                return fail(&e);
+            }
             let Some(a) = authority else {
-                return need_authority();
+                return fatal(NEED_AUTHORITY);
             };
             let mut c = config(&a);
             let listen = args.listen.clone();
             let metrics = args.metrics_listen.clone();
             if let Err(e) = args.apply(&mut c) {
-                return fail(&e);
+                return fatal(&e);
             }
             serve(c, &listen, &metrics).await
         }
@@ -367,18 +385,18 @@ async fn serve(config: Config, listen: &str, metrics: &str) -> ExitCode {
     // Held until the process ends, so `restore` cannot run beside it.
     let _lock = match ops::serve_lock(&config.data_dir) {
         Ok(l) => l,
-        Err(e) => return fail(&e.to_string()),
+        Err(e) => return fatal(&e.to_string()),
     };
     let relay = match Relay::open(config) {
         Ok(r) => r,
-        Err(e) => return fail(&e.to_string()),
+        Err(e) => return fatal(&e.to_string()),
     };
     if let Err(e) = relay.sweep() {
-        return fail(&e.to_string());
+        return fatal(&e.to_string());
     }
     let listener = match tokio::net::TcpListener::bind(listen).await {
         Ok(l) => l,
-        Err(e) => return fail(&format!("cannot listen: {e}")),
+        Err(e) => return fatal(&format!("cannot listen: {e}")),
     };
     // A container stop sends SIGTERM, and a terminal sends SIGINT.
     let shutdown = async {
@@ -398,23 +416,33 @@ async fn serve(config: Config, listen: &str, metrics: &str) -> ExitCode {
     if !metrics.is_empty() {
         let ml = match tokio::net::TcpListener::bind(metrics).await {
             Ok(l) => l,
-            Err(e) => return fail(&format!("cannot listen for metrics: {e}")),
+            Err(e) => return fatal(&format!("cannot listen for metrics: {e}")),
         };
         let app = snailfish_relay::http::metrics_router(relay.clone());
         tokio::spawn(async move {
             if let Err(e) = axum::serve(ml, app).await {
-                eprintln!("snailfish-relay: metrics listener: {e}");
+                tracing::error!(error = %e, "the metrics listener failed");
             }
         });
     }
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        listen = %listener.local_addr().map_or_else(|_| listen.to_owned(), |a| a.to_string()),
+        metrics_listen = metrics,
+        webhooks = !relay.config().webhook_hosts.is_empty(),
+        "relay started"
+    );
     tokio::spawn(snailfish_relay::webhook::run(relay.clone()));
     let app = router(relay).into_make_service_with_connect_info::<std::net::SocketAddr>();
     match axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await
     {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => fail(&format!("server error: {e}")),
+        Ok(()) => {
+            tracing::info!("relay stopped");
+            ExitCode::SUCCESS
+        }
+        Err(e) => fatal(&format!("server error: {e}")),
     }
 }
 

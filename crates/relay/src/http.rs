@@ -16,6 +16,7 @@ use axum::response::Response as HttpResponse;
 use http_body_util::LengthLimitError;
 use snailfish_protocol::request::TIME_HEADER;
 use tower::limit::ConcurrencyLimitLayer;
+use tracing::Instrument as _;
 
 use crate::core::{Relay, Request, Response, system_time};
 
@@ -210,15 +211,61 @@ async fn handler(relay: Relay, limit: Arc<RateLimit>, req: HttpRequest<Body>) ->
         body: body.to_vec(),
     };
     let core = relay.clone();
-    match tokio::task::spawn_blocking(move || core.handle(&request)).await {
+    // The blocking thread gets the request span and the subscriber, so the
+    // events of the core carry the route.
+    let span = tracing::Span::current();
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    let work = move || {
+        tracing::dispatcher::with_default(&dispatch, || span.in_scope(|| core.handle(&request)))
+    };
+    match tokio::task::spawn_blocking(work).await {
         Ok(r) => respond(r),
-        Err(_) => respond(Response::error(
-            500,
-            "internal",
-            "the relay failed",
-            system_time(),
-        )),
+        Err(e) => {
+            tracing::error!(error = %e, "the request task failed");
+            respond(Response::error(
+                500,
+                "internal",
+                "the relay failed",
+                system_time(),
+            ))
+        }
     }
+}
+
+/// The path with each ID replaced by `{id}`. A tenant handle is a routing
+/// credential, so a path must not reach a log as it is (DESIGN.md
+/// "Logging"). A segment after `t`, `s`, `e` or `enroll` is an ID, and so
+/// is each segment that is not a plain lowercase word.
+fn route(path: &str) -> String {
+    let mut prev = "";
+    path.split('/')
+        .map(|seg| {
+            let id = matches!(prev, "t" | "s" | "e" | "enroll")
+                || !seg.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.'
+                });
+            prev = seg;
+            if id { "{id}" } else { seg }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Run each request in a span with its method and route pattern, and log
+/// its status and duration at `debug`.
+async fn trace_request(req: HttpRequest<Body>, next: Next) -> HttpResponse {
+    let span = tracing::info_span!(
+        "request",
+        method = %req.method(),
+        route = %route(req.uri().path()),
+    );
+    let start = Instant::now();
+    let resp = next.run(req).instrument(span.clone()).await;
+    let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    span.in_scope(|| {
+        tracing::debug!(status = resp.status().as_u16(), duration_ms, "request done");
+    });
+    resp
 }
 
 /// The time limit covers the wait for a concurrency slot and the body read.
@@ -246,6 +293,7 @@ pub fn router(relay: Relay) -> Router {
         .layer(middleware::from_fn(move |req, next| {
             time_limit(limit.clone(), req, next)
         }))
+        .layer(middleware::from_fn(trace_request))
 }
 
 /// The router of the metrics listener (`--metrics-listen`): `GET /metrics`
@@ -269,12 +317,22 @@ async fn metrics(relay: Relay, req: HttpRequest<Body>) -> HttpResponse {
     if req.method() != axum::http::Method::GET || req.uri().path() != "/metrics" {
         return text(StatusCode::NOT_FOUND, "not found\n".into());
     }
-    match tokio::task::spawn_blocking(move || relay.metrics_text()).await {
-        Ok(Ok(body)) => text(StatusCode::OK, body),
-        _ => text(
+    let failed = || {
+        text(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the metrics failed\n".into(),
-        ),
+        )
+    };
+    match tokio::task::spawn_blocking(move || relay.metrics_text()).await {
+        Ok(Ok(body)) => text(StatusCode::OK, body),
+        Ok(Err(e)) => {
+            tracing::error!(error = %e, "the metrics scrape failed");
+            failed()
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "the metrics task failed");
+            failed()
+        }
     }
 }
 
@@ -297,6 +355,29 @@ mod tests {
         assert!(!l.allow(ip, t0 + Duration::from_millis(500)));
         // Another address has its own bucket.
         assert!(l.allow("192.0.2.2".parse().unwrap(), t0));
+    }
+
+    /// DESIGN.md "Logging": without this, each request event would hold
+    /// the tenant handle, a routing credential.
+    #[test]
+    fn route_replaces_each_id() {
+        for (path, want) in [
+            ("/v1/health", "/v1/health"),
+            (
+                "/v1/t/t_abc/s/l_00ff/device-status",
+                "/v1/t/{id}/s/{id}/device-status",
+            ),
+            // A handle that looks like a word is still an ID.
+            (
+                "/v1/t/abc/s/def/enroll/ghi",
+                "/v1/t/{id}/s/{id}/enroll/{id}",
+            ),
+            ("/v1/e/xyz", "/v1/e/{id}"),
+            ("/u/app.js", "/u/app.js"),
+            ("/x/Secret_Token/y", "/x/{id}/y"),
+        ] {
+            assert_eq!(route(path), want, "{path}");
+        }
     }
 
     #[test]
