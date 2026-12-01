@@ -424,13 +424,25 @@ fn webauthn_uuid(user_id: &str) -> Result<Uuid, ApiError> {
         .map_err(internal_from)
 }
 
+/// A JSON fault of a passkey or a ceremony. The serde text can quote the
+/// input, so the log names only the class and the position (DESIGN.md
+/// "Logging").
+fn json_fault(e: &serde_json::Error) -> ApiError {
+    internal_from(format!(
+        "json: {:?} at line {} column {}",
+        e.classify(),
+        e.line(),
+        e.column()
+    ))
+}
+
 fn passkeys_of(c: &Connection, user_id: &str) -> Result<Vec<Passkey>, ApiError> {
     let mut st = c.prepare("SELECT passkey FROM passkeys WHERE user_id = ?1 ORDER BY created")?;
     let rows: Vec<String> = st
         .query_map(params![user_id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     rows.iter()
-        .map(|j| serde_json::from_str(j).map_err(internal_from))
+        .map(|j| serde_json::from_str(j).map_err(|e| json_fault(&e)))
         .collect()
 }
 
@@ -599,7 +611,7 @@ impl Relay {
         let id = self.auth.keep(Ceremony::SignIn { user_id, state }, now)?;
         Ok(options(
             &id,
-            &serde_json::to_value(rcr).map_err(internal_from)?,
+            &serde_json::to_value(rcr).map_err(|e| json_fault(&e))?,
         ))
     }
 
@@ -637,7 +649,7 @@ impl Relay {
                     tx.execute(
                         "UPDATE passkeys SET passkey = ?1 WHERE cred_id = ?2",
                         params![
-                            serde_json::to_string(&pk).map_err(internal_from)?,
+                            serde_json::to_string(&pk).map_err(|e| json_fault(&e))?,
                             pk.cred_id().as_slice()
                         ],
                     )?;
@@ -722,7 +734,7 @@ impl Relay {
         )?;
         Ok(options(
             &id,
-            &serde_json::to_value(ccr).map_err(internal_from)?,
+            &serde_json::to_value(ccr).map_err(|e| json_fault(&e))?,
         ))
     }
 
@@ -793,7 +805,7 @@ impl Relay {
             params![
                 pk.cred_id().as_slice(),
                 user_id,
-                serde_json::to_string(&pk).map_err(internal_from)?,
+                serde_json::to_string(&pk).map_err(|e| json_fault(&e))?,
                 to_i64(now)?
             ],
         )?;

@@ -126,7 +126,9 @@ pub(super) fn compact(tx: &Connection) -> Result<u64, StoreError> {
 /// can make it fail with `SQLITE_BUSY`: the next compaction tries again, so
 /// a failure here loses nothing.
 pub(super) fn reclaim(c: &Connection) {
-    let _ = c.execute_batch("VACUUM");
+    if let Err(e) = c.execute_batch("VACUUM") {
+        tracing::warn!(error = %e, "compaction: VACUUM failed");
+    }
     // [STO-2]: a reader can block the checkpoint. The next compaction tries
     // again, and the metrics count the delay.
     if c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {

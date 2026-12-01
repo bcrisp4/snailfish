@@ -239,8 +239,12 @@ pub async fn run(relay: Relay) {
         let work = tokio::task::spawn_blocking(move || {
             let now = (r.config().clock)();
             let mut out = Vec::new();
+            // The loop runs every SEND_EVERY. A fault that stays logs only on
+            // the alert pass, so it does not flood the log.
             let tenants = r.tenant_ids().unwrap_or_else(|e| {
-                tracing::error!(error = %e, "webhook: the tenant list failed");
+                if check {
+                    tracing::error!(error = %e, "webhook: the tenant list failed");
+                }
                 Vec::new()
             });
             for t in tenants {
@@ -251,7 +255,9 @@ pub async fn run(relay: Relay) {
                     Ok(Some(q)) => out.push((t, q)),
                     Ok(None) => {}
                     Err(e) => {
-                        tracing::error!(error = %e, tenant = %t, "webhook: the queue read failed");
+                        if check {
+                            tracing::error!(error = %e, tenant = %t, "webhook: the queue read failed");
+                        }
                     }
                 }
             }
