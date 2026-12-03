@@ -36,7 +36,7 @@ X-Wing does not stop this attack. The relay can do it most easily, because it st
 ## Non-goals
 
 - Post-quantum passkeys. No browser or platform authenticator offers a post-quantum algorithm. A passkey session gives no data access (DESIGN.md C42), so a forged sign-in cannot read or change a space.
-- Post-quantum TLS. The compose file runs Caddy 2.11.7, which negotiates X25519MLKEM768 by default. The webhook client uses the rustls `ring` provider, which has no ML-KEM group. A separate change moves the webhook client to a provider with X25519MLKEM768. That change does not touch the protocol.
+- Post-quantum TLS. The compose file runs Caddy 2.11.7, which negotiates X25519MLKEM768 by default. The webhook client uses the rustls `aws-lc-rs` provider. It offers X25519MLKEM768 first, with X25519 as the fallback.
 - Container image signatures. cosign keyless signing uses Sigstore certificates with ECDSA P-256. Sigstore controls that algorithm.
 - A migration of 0.2 spaces. See Rollout.
 - A larger recovery secret. The secret stays at 128 bits. A Grover search must run HKDF and ML-DSA key generation inside each step, for 2^64 sequential steps.
@@ -203,4 +203,4 @@ None.
 - Space quota. No change. The default `space_bytes` is 256 MiB, and the engine asks for a snapshot after 1 MiB of change envelopes ([CMP-9]). The signatures between two snapshots therefore stay below about 1 MiB.
 - Snapshot trigger. No change. The 1 MiB trigger counts whole envelopes, so with small changes it fires after about 200 changes. Each snapshot holds the app state, which is small for the sample task app.
 - Engine state of 0.2. The 0.3 engine refuses it and does not convert it. A conversion needs the 0.2 verifier in the 0.3 engine, and the app data already holds each change.
-- Scope. Signatures only. The webhook TLS client is a provider change in a separate change (see Non-goals).
+- Scope. Signatures only. TLS already uses X25519MLKEM768 (see Non-goals).
