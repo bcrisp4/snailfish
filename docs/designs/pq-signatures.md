@@ -124,7 +124,7 @@ The key set format (PROTOCOL.md 7.3) and the change encryption (7.2) do not chan
 5. The relay operator deletes the 0.2 data directory.
 
 - The CHANGELOG entry for 0.3.0 states these steps.
-- The 0.3 engine refuses an engine state file of 0.2 and a 32-byte key store item with a distinct error. The app then deletes both and starts scenario S1 or an enrollment, as in fork repair [FRK-6].
+- The 0.3 engine refuses an engine state file of 0.2 and a 96-byte key store item of 0.2 (32-byte Ed25519 seed) with a distinct error. The app then deletes both and starts scenario S1 or an enrollment, as in fork repair [FRK-6].
 - An engine of 0.2 and a relay of 0.3 accept no common level. Milestone 2 checks the status that each side reports and makes it name the update.
 - The steps above leave no space that trusts an Ed25519 signature alone.
 
@@ -179,7 +179,7 @@ AGENTS.md lists the commands. This section lists the evidence for this change.
 | A seeded fuzz target for each new parser (composite key, composite signature) | Arbitrary bytes exercise the parser failure paths. |
 | ProVerif models of enrollment, removal and sign-in with a composite signature, and an attacker that holds each Ed25519 key | The design queries hold while one component is broken. |
 | A broken variant of each model that verifies one component only | The queries fail, so the models can detect the fault. |
-| The Swift and Python bindings run the shared vectors. `make test-app` and `make test-app-signed` run with the 64-byte key store item. | A marshalling fault or a Keychain size fault passes the Rust tests. |
+| The Swift and Python bindings run the shared vectors. `make test-app` and `make test-app-signed` run with the 128-byte key store item: the 64-byte composite signing key, the X-Wing seed and the app key. | A marshalling fault or a Keychain size fault passes the Rust tests. |
 
 The Quint models treat a signature as an abstract value. `specs/coverage.toml` records that the byte format of the composite signature is out of scope for them, and names the vectors and Kani harnesses that cover it.
 
