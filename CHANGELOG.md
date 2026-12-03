@@ -6,6 +6,10 @@ A tag `v<version>` makes a GitHub release with the notes of its section. The Pyt
 
 ## [Unreleased]
 
+### Changed
+
+- The relay webhook client offers the X25519MLKEM768 hybrid post-quantum key exchange first, with X25519 as the fallback. It uses the `aws-lc-rs` provider of rustls, not `ring`.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added

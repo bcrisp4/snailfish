@@ -157,7 +157,7 @@ fn tls_config() -> Result<Arc<tokio_rustls::rustls::ClientConfig>, String> {
             let mut roots = tokio_rustls::rustls::RootCertStore::empty();
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
             let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(Arc::new(
-                tokio_rustls::rustls::crypto::ring::default_provider(),
+                tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
             ))
             .with_safe_default_protocol_versions()
             .map_err(|e| format!("tls: {e}"))?
@@ -429,5 +429,78 @@ mod tests {
         assert!(req.starts_with("POST /hook HTTP/1.1\r\n"), "{req}");
         assert!(req.contains(&format!("host: 127.0.0.1:{port}")));
         assert!(req.ends_with(r#"{"text":"hi"}"#));
+    }
+
+    /// The key share groups of a TLS `ClientHello` record, in offer order.
+    fn key_share_groups(rec: &[u8]) -> Vec<u16> {
+        fn take<'a>(b: &mut &'a [u8], n: usize) -> &'a [u8] {
+            let (head, tail) = b.split_at(n);
+            *b = tail;
+            head
+        }
+        fn u8_len(b: &mut &[u8]) -> usize {
+            usize::from(take(b, 1)[0])
+        }
+        fn u16_be(b: &mut &[u8]) -> u16 {
+            let v = take(b, 2);
+            u16::from_be_bytes([v[0], v[1]])
+        }
+        let mut b = rec;
+        // Record header 5, handshake header 4, version 2, random 32.
+        take(&mut b, 43);
+        let n = u8_len(&mut b);
+        take(&mut b, n);
+        let n = usize::from(u16_be(&mut b));
+        take(&mut b, n);
+        let n = u8_len(&mut b);
+        take(&mut b, n);
+        let n = usize::from(u16_be(&mut b));
+        let mut exts = take(&mut b, n);
+        while !exts.is_empty() {
+            let kind = u16_be(&mut exts);
+            let n = usize::from(u16_be(&mut exts));
+            let mut body = take(&mut exts, n);
+            if kind == 0x0033 {
+                let n = usize::from(u16_be(&mut body));
+                let mut shares = take(&mut body, n);
+                let mut groups = Vec::new();
+                while !shares.is_empty() {
+                    groups.push(u16_be(&mut shares));
+                    let n = usize::from(u16_be(&mut shares));
+                    take(&mut shares, n);
+                }
+                return groups;
+            }
+        }
+        Vec::new()
+    }
+
+    #[tokio::test]
+    async fn https_offers_the_hybrid_post_quantum_key_share_first() {
+        use tokio::io::AsyncReadExt as _;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut rec = vec![0u8; 5];
+            s.read_exact(&mut rec).await.unwrap();
+            let mut body = vec![0u8; usize::from(u16::from_be_bytes([rec[3], rec[4]]))];
+            s.read_exact(&mut body).await.unwrap();
+            rec.extend_from_slice(&body);
+            rec
+        });
+        let sent = send(
+            &format!("https://127.0.0.1:{port}/hook"),
+            "hi",
+            vec!["127.0.0.1".into()],
+        )
+        .await;
+        assert!(sent.unwrap_err().starts_with("tls: "));
+        let hello = server.await.unwrap();
+        // A handshake record that holds a ClientHello.
+        assert_eq!((hello[0], hello[5]), (0x16, 0x01));
+        // X25519MLKEM768 (0x11ec), so a recorded exchange stays secret from a
+        // later quantum computer. The X25519 share is the classical fallback.
+        assert_eq!(key_share_groups(&hello), vec![0x11ec, 0x001d]);
     }
 }
