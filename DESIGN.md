@@ -650,7 +650,7 @@ These numbers justify one small process and embedded SQLite files, with no queue
 
 ## Monitoring and alerting
 
-The relay cannot see content, so every signal is aggregate or per device. The relay serves metrics in the Prometheus text format on a separate listen address (`--metrics-listen`), and it does not expose them on the public port. `ops/prometheus` holds the rules file, and `ops/proxy` holds the sample proxy configurations.
+The relay cannot see content, so every signal is aggregate or per device. The relay serves metrics in the Prometheus text format on a separate listen address (`--metrics-listen`), and it does not expose them on the public port. `ops/prometheus` holds the rules file, and `ops/proxy` holds the sample proxy configuration.
 
 Relay operator signals:
 
@@ -809,7 +809,7 @@ The relay stores the minimum plaintext that routing, the device list, expiry and
 - A log event must never hold a secret: tokens, keys, invite links, cookies, signatures, QR payloads, webhook URLs or the tenant handle. The tenant handle is a routing credential, so the route pattern replaces each path ID with a placeholder.
 - An error cause can name an internal ID that identifies no person, for example the internal tenant ID of a file path.
 - Each new log field needs a review against these rules first.
-- A reverse proxy in front of the relay logs client IP addresses by default. The sample proxy configurations for Caddy and nginx turn off access logs and pass the original `Host` header.
+- A reverse proxy in front of the relay logs client IP addresses by default. The sample Caddy configuration turns off access logs and passes the original `Host` header.
 - Logs stay on the relay operator's machine. The relay operator sets retention (suggested: 14 days).
 
 ## Licensing
