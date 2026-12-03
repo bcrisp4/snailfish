@@ -5,6 +5,12 @@ type user.
 type tenant.
 type skey.
 type pkey.
+type mskey.
+type eskey.
+type mpkey.
+type epkey.
+type pskey.
+type ppkey.
 type tkey.
 type tpkey.
 type variant.
@@ -15,6 +21,11 @@ const vNoPkce: variant.
 const vUnboundToken: variant.
 const vNoTenantCheck: variant.
 const vPlainInvite: variant.
+(* The composite signature variants. vNone and vMldsaBroken are the design with
+   one component broken. vEdOnly and vMldsaOnly verify one component only. *)
+const vMldsaBroken: variant.
+const vEdOnly: variant.
+const vMldsaOnly: variant.
 
 (* The network is the attacker. *)
 free c: channel.
@@ -29,11 +40,53 @@ reduc forall m: bitstring, k: tkey; tdec(tenc(m, tpub(k)), k) = m.
 fun senc(bitstring, bitstring): bitstring.
 reduc forall m: bitstring, k: bitstring; sdec(senc(m, k), k) = m.
 
-(* Ed25519 for device keys and the passkey assertion, as an ideal signature. *)
-fun pk(skey): pkey.
-fun sign(bitstring, skey): bitstring.
-reduc forall m: bitstring, k: skey; checksig(sign(m, k), pk(k)) = m.
-reduc forall m: bitstring, k: skey; getmess(sign(m, k)) = m.
+(* The passkey assertion, as an ideal signature. A passkey uses a classical
+   algorithm (docs/designs/pq-signatures.md "Non-goals"), and the attacker
+   does not hold a passkey key in this model. *)
+fun ppk(pskey): ppkey.
+fun psign(bitstring, pskey): bitstring.
+reduc forall m: bitstring, k: pskey; pcheck(psign(m, k), ppk(k)) = m.
+reduc forall m: bitstring, k: pskey; pgetmess(psign(m, k)) = m.
+
+(* The composite signature of PROTOCOL.md 7.4 for device keys and recovery
+   keys: one ML-DSA-65 key and one Ed25519 key. Each component is an ideal
+   signature. Both components sign the same message. The label and the two
+   message encodings are byte-level details, so the model leaves them out. *)
+fun mpk(mskey): mpkey.
+fun epk(eskey): epkey.
+fun msign(bitstring, mskey): bitstring.
+fun esign(bitstring, eskey): bitstring.
+reduc forall m: bitstring, k: mskey; mcheck(msign(m, k), mpk(k)) = m.
+reduc forall m: bitstring, k: eskey; echeck(esign(m, k), epk(k)) = m.
+(* A signature does not hide its message. *)
+reduc forall m: bitstring, k: mskey; mgetmess(msign(m, k)) = m.
+reduc forall m: bitstring, k: eskey; egetmess(esign(m, k)) = m.
+
+(* A composite key, public key and signature are pairs. The attacker can split
+   them and join any two components, also of different keys. *)
+fun sk(mskey, eskey): skey [data].
+fun cpk(mpkey, epkey): pkey [data].
+fun csig(bitstring, bitstring): bitstring [data].
+letfun pk(k: skey) = let sk(a, b) = k in cpk(mpk(a), epk(b)).
+letfun sign(m: bitstring, k: skey) = let sk(a, b) = k in csig(msign(m, a), esign(m, b)).
+
+(* The one verify function of PROTOCOL.md 7.4: both components must verify the
+   same message. vEdOnly and vMldsaOnly check one component only.
+   Rules: [WIR-10] *)
+letfun checksig(v: variant, s: bitstring, p: pkey) =
+  let csig(x, y) = s in
+  let cpk(pm, pe) = p in
+  if v = vEdOnly then echeck(y, pe)
+  else if v = vMldsaOnly then mcheck(x, pm)
+  else (let m = mcheck(x, pm) in if echeck(y, pe) = m then m).
+
+(* The broken component. The attacker holds that component of each honest
+   device key and recovery key: the Ed25519 part for vNone and vEdOnly, the
+   ML-DSA part for vMldsaBroken and vMldsaOnly. *)
+const mnone: mskey.
+const enone: eskey.
+letfun mldsaBroken(v: variant) = v = vMldsaBroken || v = vMldsaOnly.
+letfun leak(v: variant, a: mskey, b: eskey) = if mldsaBroken(v) then (a, enone) else (mnone, b).
 
 (* SHA-256 with no inverse: the invite hash and the PKCE challenge. *)
 fun hash(bitstring): bitstring.
@@ -54,7 +107,7 @@ const lrec: bitstring.
 
 (* Relay storage. *)
 table invites(user, bitstring).
-table passkeys(user, pkey).
+table passkeys(user, ppkey).
 table chals(bitstring).
 table sessions(bitstring, user).
 table codes(bitstring, user, bitstring).
@@ -72,21 +125,26 @@ letfun tenok(v: variant, t: tenant, u: user) = v = vNoTenantCheck || t = ten(u).
 
 (* Events. *)
 event HonestUser(user).
-event UserRegisters(user, pkey).
-event PasskeyRegistered(user, pkey).
+event UserRegisters(user, ppkey).
+event PasskeyRegistered(user, ppkey).
 event Approves(user, bitstring).
 event AppStarts(pkey, bitstring).
 event AppGetsToken(pkey, tenant).
 event TokenIssued(user, pkey).
 event SpaceCreated(tenant, pkey).
 event RecoveryUse(tenant, pkey).
+event AppPuts(pkey, tenant, bitstring).
+event PutAccepted(tenant, pkey, bitstring).
+event RecoveryKey(pkey).
+event AppRecovers(pkey, tenant, bitstring).
+event RecoveryAccepted(tenant, pkey, bitstring).
 
 (* The relay. Each branch is one route. A route reads one TLS request.
    Rules: [USR-1] [USR-3] [USR-4] [USR-5] [USR-6] [LOG-13] *)
 let Relay(v: variant) =
   (* Passkey registration with an invite token. *)
   (! in(c, x: bitstring);
-     let (=lreg, it: bitstring, p: pkey, kc: bitstring) = tdec(x, skTls) in
+     let (=lreg, it: bitstring, p: ppkey, kc: bitstring) = tdec(x, skTls) in
      get invites(u, h) suchthat h = stored(v, it) in
      insert passkeys(u, p);
      event PasskeyRegistered(u, p);
@@ -101,7 +159,7 @@ let Relay(v: variant) =
 | (! in(c, x: bitstring);
      let (=lsignin, u: user, sg: bitstring, kc: bitstring) = tdec(x, skTls) in
      get passkeys(=u, p) in
-     let (=lauth, ch: bitstring) = checksig(sg, p) in
+     let (=lauth, ch: bitstring) = pcheck(sg, p) in
      get chals(=ch) in
      new s: bitstring;
      insert sessions(s, u);
@@ -117,7 +175,7 @@ let Relay(v: variant) =
   (* The setup token exchange. The device key signs the request. *)
 | (! in(c, x: bitstring);
      let (=ltok, code: bitstring, ver: bitstring, d: pkey, sg: bitstring, kc: bitstring) = tdec(x, skTls) in
-     if checksig(sg, d) = (ltok, code, ver) then
+     if checksig(v, sg, d) = (ltok, code, ver) then
      get codes(=code, u, chal) in
      if pkceok(v, chal, ver) then
      new tok: bitstring;
@@ -126,11 +184,12 @@ let Relay(v: variant) =
      out(c, senc((tok, ten(u)), kc)))
   (* Space creation with a setup token. *)
 | (! in(c, x: bitstring);
-     let (=lput, tok: bitstring, t: tenant, d: pkey, sg: bitstring, kc: bitstring) = tdec(x, skTls) in
-     if checksig(sg, d) = (lput, tok, t) then
+     let (=lput, tok: bitstring, t: tenant, g: bitstring, d: pkey, sg: bitstring, kc: bitstring) = tdec(x, skTls) in
+     if checksig(v, sg, d) = (lput, tok, t, g) then
      get tokens(=tok, u, bound) in
      if devok(v, d, bound) && tenok(v, t, u) then
      event SpaceCreated(t, d);
+     event PutAccepted(t, d, g);
      out(c, senc(lok, kc)))
   (* A deletion or an import finish that a recovery key signs (PROTOCOL.md
      10.12, 10.13). The token can name any device of the tenant, because the
@@ -138,11 +197,12 @@ let Relay(v: variant) =
      check that the key is the current recovery key of the log is a relay
      storage rule outside this model. *)
 | (! in(c, x: bitstring);
-     let (=lrec, tok: bitstring, t: tenant, r: pkey, sg: bitstring, kc: bitstring) = tdec(x, skTls) in
-     if checksig(sg, r) = (lrec, tok, t) then
+     let (=lrec, tok: bitstring, t: tenant, b: bitstring, r: pkey, sg: bitstring, kc: bitstring) = tdec(x, skTls) in
+     if checksig(v, sg, r) = (lrec, tok, t, b) then
      get tokens(=tok, u, bound) in
      if tenok(v, t, u) then
      event RecoveryUse(t, r);
+     event RecoveryAccepted(t, r, b);
      out(c, senc(lok, kc))).
 
 (* A native app on the device of an honest user. It opens the system browser
@@ -150,12 +210,18 @@ let Relay(v: variant) =
    request that the own app starts: the model has no phishing page.
    The redirect is public, because another app can claim the same URL scheme,
    and the app reads a code that the attacker can replace. The app can leak its
-   setup token.
+   setup token. The put and the recovery request carry a body that the
+   signature covers: the genesis record, or the deletion or import body.
    Rules: [USR-4] [USR-5] [USR-6] *)
-let App(s: bitstring) =
-  new dsk: skey;
+let App(v: variant, s: bitstring) =
+  new dskm: mskey;
+  new dske: eskey;
+  let dsk = sk(dskm, dske) in
+  out(c, leak(v, dskm, dske));
   new ver: bitstring;
   let d = pk(dsk) in
+  (* Public keys are public: the space log holds them. *)
+  out(c, d);
   event AppStarts(d, hash(ver));
   new k1: bitstring;
   out(c, tenc((lauthz, s, hash(ver), k1), tpub(skTls)));
@@ -169,11 +235,20 @@ let App(s: bitstring) =
   let (tok: bitstring, t: tenant) = sdec(y2, k2) in
   event AppGetsToken(d, t);
   out(c, tok);
+  new g: bitstring;
+  event AppPuts(d, t, g);
   new k3: bitstring;
-  out(c, tenc((lput, tok, t, d, sign((lput, tok, t), dsk), k3), tpub(skTls)));
-  new rsk: skey;
+  out(c, tenc((lput, tok, t, g, d, sign((lput, tok, t, g), dsk), k3), tpub(skTls)));
+  new rskm: mskey;
+  new rske: eskey;
+  let rsk = sk(rskm, rske) in
+  out(c, leak(v, rskm, rske));
+  out(c, pk(rsk));
+  event RecoveryKey(pk(rsk));
+  new b: bitstring;
+  event AppRecovers(pk(rsk), t, b);
   new k4: bitstring;
-  out(c, tenc((lrec, tok, t, pk(rsk), sign((lrec, tok, t), rsk), k4), tpub(skTls))).
+  out(c, tenc((lrec, tok, t, b, pk(rsk), sign((lrec, tok, t, b), rsk), k4), tpub(skTls))).
 
 (* An honest user. The relay operator sends the invite token on a private
    channel. A copy of the relay storage is public (T1).
@@ -181,23 +256,23 @@ let App(s: bitstring) =
 let HonestUserP(v: variant) =
   new u: user;
   new it: bitstring;
-  new pkk: skey;
+  new pkk: pskey;
   event HonestUser(u);
   insert invites(u, stored(v, it));
   out(c, (u, stored(v, it)));
-  event UserRegisters(u, pk(pkk));
+  event UserRegisters(u, ppk(pkk));
   new k1: bitstring;
-  out(c, tenc((lreg, it, pk(pkk), k1), tpub(skTls)));
+  out(c, tenc((lreg, it, ppk(pkk), k1), tpub(skTls)));
   in(c, =senc(lok, k1));
   new k2: bitstring;
   out(c, tenc((lchal, k2), tpub(skTls)));
   in(c, y: bitstring);
   let ch = sdec(y, k2) in
   new k3: bitstring;
-  out(c, tenc((lsignin, u, sign((lauth, ch), pkk), k3), tpub(skTls)));
+  out(c, tenc((lsignin, u, psign((lauth, ch), pkk), k3), tpub(skTls)));
   in(c, z: bitstring);
   let s: bitstring = sdec(z, k3) in
-  !App(s).
+  !App(v, s).
 
 (* The attacker holds an account on the same relay: a second user. *)
 let AttackerUser(v: variant) =
@@ -222,7 +297,7 @@ query u: user, d: pkey, ch: bitstring;
   event(AppGetsToken(d, ten(u))) ==> event(Approves(u, ch)) && event(AppStarts(d, ch)).
 
 (* (c) Only the holder of the invite registers a passkey for an honest user. *)
-query u: user, p: pkey;
+query u: user, p: ppkey;
   event(PasskeyRegistered(u, p)) && event(HonestUser(u)) ==> event(UserRegisters(u, p)).
 
 (* (e) Tenant isolation of the recovery-key routes. A request that a recovery
@@ -231,8 +306,21 @@ query u: user, p: pkey;
 query u: user, r: pkey, d: pkey, ch: bitstring;
   event(RecoveryUse(ten(u), r)) && event(HonestUser(u)) ==> event(Approves(u, ch)) && event(AppStarts(d, ch)).
 
+(* (f) A space that the relay creates for a device of an honest app holds the
+   genesis record that this app sent. The device signature covers the body, so
+   a leaked setup token does not let the attacker choose the content. *)
+query t: tenant, d: pkey, g: bitstring, ch: bitstring;
+  event(PutAccepted(t, d, g)) && event(AppStarts(d, ch)) ==> event(AppPuts(d, t, g)).
+
+(* (g) A request that the relay accepts with an honest recovery key holds the
+   body that the holder of this key signed. *)
+query t: tenant, r: pkey, b: bitstring;
+  event(RecoveryAccepted(t, r, b)) && event(RecoveryKey(r)) ==> event(AppRecovers(r, t, b)).
+
 (* (d) Reachability. A pass of (a) to (c) must not be vacuous. *)
 query u: user, d: pkey; event(TokenIssued(u, d)) && event(HonestUser(u)).
 query u: user, d: pkey, ch: bitstring; event(SpaceCreated(ten(u), d)) && event(HonestUser(u)) && event(AppStarts(d, ch)).
-query u: user, p: pkey; event(PasskeyRegistered(u, p)) && event(HonestUser(u)).
+query u: user, p: ppkey; event(PasskeyRegistered(u, p)) && event(HonestUser(u)).
 query u: user, r: pkey; event(RecoveryUse(ten(u), r)) && event(HonestUser(u)).
+query t: tenant, d: pkey, g: bitstring, ch: bitstring; event(PutAccepted(t, d, g)) && event(AppStarts(d, ch)).
+query t: tenant, r: pkey, b: bitstring; event(RecoveryAccepted(t, r, b)) && event(RecoveryKey(r)).

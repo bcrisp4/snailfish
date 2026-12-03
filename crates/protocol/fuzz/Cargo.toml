@@ -106,3 +106,17 @@ path = "fuzz_targets/import.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "composite_key"
+path = "fuzz_targets/composite_key.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "composite_sig"
+path = "fuzz_targets/composite_sig.rs"
+test = false
+doc = false
+bench = false

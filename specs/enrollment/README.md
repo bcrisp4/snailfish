@@ -28,7 +28,9 @@ ProVerif checks the symbolic security of Enrollment in `DESIGN.md` (steps 1 to 9
 - The attacker can make its own device keys and nonces. It knows the public key of `T`.
 - The screens and the confirm buttons are private channels. The attacker cannot read or press them. The user pairs any `T` screen with any `N` screen.
 - The attacker has two extra functions, `ngrind` and `tgrind`. They give it the last nonce that makes the truncated code equal to a chosen code. This is the 1-in-10^6 search, repeated about 10^6 times. A design must stop the attacker from choosing the last nonce after it knows the other nonce.
-- X-Wing is an ideal KEM. Ed25519 is an ideal signature. The commitment is a hash with no inverse.
+- X-Wing is an ideal KEM. The commitment is a hash with no inverse.
+- Each signature is the composite of `PROTOCOL.md` 7.4: one ML-DSA-65 signature and one Ed25519 signature over the same message, each an ideal signature. The verifier requires both. The attacker can split a composite key or signature and join components of different keys.
+- The attacker holds the Ed25519 private key of each honest key: `T`, the recovery key and each new device. `mldsa_broken.pv` gives it the ML-DSA-65 private keys instead. The design queries hold in both files, so each component alone protects them (docs/designs/pq-signatures.md "Goals").
 
 ## One input, one value
 
@@ -47,11 +49,11 @@ ProVerif turns each input of a process into a rule that any message can trigger.
 | `not attacker(ndata)` | true | The attacker never learns the local data of a new device. |
 | `not event(TAppends)`, `NConfirms`, `NAccepts`, `UserConfirms` | reachable (ProVerif prints "is false") | A full honest run exists. The passes above are not empty. |
 
-Result of `make verify-crypto`: all 72 query results match `expect.toml`. The files run in parallel, and the run takes about 6 seconds. `user_blind.pv` takes about 4 seconds.
+Result of `make verify-crypto`: all 99 query results of this directory match `expect.toml`. The files run in parallel. `user_blind.pv` takes about 46 seconds and sets the run time. The composite signature raised it from about 4 seconds, because the attacker can join components of different keys.
 
 ## Variants
 
-Each variant breaks at least one query that the design passes.
+Each variant breaks at least one query that the design passes. `mldsa_broken.pv` is not a flaw: it is the design with the other component broken.
 
 | File | Flaw | Attack (one sentence) | Queries that fail |
 | --- | --- | --- | --- |
@@ -61,6 +63,9 @@ Each variant breaks at least one query that the design passes.
 | `conf_unsigned.pv` | The confirmation of `N` has no signature. | The attacker sends `T` any bytes as the confirmation, so `T` appends a grant for a session in which `N` never confirmed. | agreement (`TAppends` to `NConfirms`) |
 | `conf_no_meta.pv` | The signed confirmation leaves out the metadata. | The attacker changes the device name before `T` reads it. The signature of `N` does not cover the name, so `T` appends the changed name. | agreement (`TAppends` to `NConfirms`) |
 | `cp_unsigned.pv` | The checkpoint has no signature. | The attacker makes a checkpoint for a log root that `T` never signed, and `N` accepts it. | `NAccepts ==> TSignsCp` |
+| `mldsa_broken.pv` | None. The attacker holds the ML-DSA-65 key of each honest key, not the Ed25519 key. | No attack. | None |
+| `ed_only.pv` | The verifier checks the Ed25519 component only. | The attacker signs a confirmation with the Ed25519 key of `N`, and a checkpoint with the Ed25519 key of `T`. | injective agreement, `NAccepts`, `TSignsCp`, `ndata` |
+| `mldsa_only.pv` | The verifier checks the ML-DSA-65 component only, and the attacker holds the ML-DSA-65 keys. | As `ed_only.pv`, with the ML-DSA-65 keys. | injective agreement, `NAccepts`, `TSignsCp`, `ndata` |
 | `early_upload.pv` | `N` uploads its local data with the key of the grant before it checks the grant and the checkpoint. | The attacker sends a grant that seals its own key to `N`, and reads the upload. | `ndata` |
 
 Variants that broke nothing and were dropped: a commitment without the keys (the code still has them), and a code without the keys (the commitment still has them). Either binding alone is enough in the model. Both must go to break it, which is `no_key_binding.pv`.
@@ -79,7 +84,7 @@ No finding E1: no query is false for the design as written in `DESIGN.md`.
 
 - No probability. The claim "a relay that substitutes keys gets one guess at the code for each session" is NOT checked. The model only shows that the attacker cannot choose the last nonce after it knows the other nonce. It does not count guesses.
 - No timing. The 10 minute expiry and the "each session works once" rule are not checked. The model limits each session to one value for each input.
-- X-Wing is an ideal KEM and Ed25519 is an ideal signature. Hybrid or combiner flaws are out of scope.
+- X-Wing is an ideal KEM. Each signature component is ideal. The model checks that the composite needs both components. It does not check the byte encoding of the composite, the label, or a flaw that breaks both components. The vectors and the Kani harnesses of `crates/protocol/src/composite.rs` cover the bytes.
 - Step 9 is partial. `N` checks the grant, the checkpoint signature and the seal, and uploads only after these checks. It does not check the log from the genesis record. [ENR-9]
 - No tenants, no routes, no protocol level, no tenant handle in the last message. [ENR-2]
 - The "reachable" results show that one honest run exists. They do not show that every interleaving works.

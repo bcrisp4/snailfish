@@ -403,6 +403,7 @@ Rules:
 - Each response carries the relay time. The engine uses it to correct the `created` and `expires` values of request signatures. [WIR-7]
 - `GET /v1/info` returns the supported protocol levels and the size limits. [WIR-8]
 - `PROTOCOL.md` (M1) gives the exact bytes of each record type, the log digest, the signature inputs, the HKDF labels and the recovery key encoding. It is the normative reference. In v1, the sync engine is the only supported client. [WIR-9]
+- A composite signature is valid only if its ML-DSA-65 component and its Ed25519 component both verify over the same input with the same label. One verify function in the `protocol` crate holds both checks. No code path verifies one component alone. [WIR-10]
 
 ### Versioning
 
@@ -594,17 +595,21 @@ Cryptography. The `protocol` and `engine` crates use these primitives. The recor
 
 | Use | Primitive | Rust crate |
 | --- | --- | --- |
-| Signatures on records, checkpoints, enrollment messages and requests | Ed25519. Verification uses `verify_strict`. | `ed25519-dalek` |
+| Signatures on records, checkpoints, enrollment messages and requests | A composite of ML-DSA-65 (FIPS 204) and Ed25519 (RFC 8032), `PROTOCOL.md` 7.4. The verifier requires both. Ed25519 verification uses `verify_strict`. | `ml-dsa`, `ed25519-dalek` |
 | Log digests, body digests, device IDs and key commitments | SHA-256 | `sha2` |
 | Change encryption | XChaCha20-Poly1305, with a random 24-byte nonce for each change | `chacha20poly1305` |
 | Key derivation | HKDF-SHA256 | `hkdf` |
 | Key sealing to devices and to the recovery key | HPKE base mode with the MLKEM768-X25519 KEM (X-Wing, KEM ID 0x647A), HKDF-SHA256 and ChaCha20Poly1305, inside a signed security record | `hpke` with its `mlkem` feature, which uses `ml-kem` and `x-wing` |
-| Request signatures | RFC 9421 HTTP Message Signatures with Ed25519 | `protocol` crate |
+| Request signatures | RFC 9421 HTTP Message Signatures with the composite signature | `protocol` crate |
 | Randomness | The operating system CSPRNG | `getrandom` |
+
+The level 1 formats of `PROTOCOL.md` sign with Ed25519 alone. Release 0.3.0 moves each format to the composite signature (docs/designs/pq-signatures.md).
 
 Rules:
 
-- Each device has a separate Ed25519 signing key and an X-Wing sealing key. The grant holds both public keys. The design never derives one key from the other.
+- Each device has a separate composite signing key and an X-Wing sealing key. The grant holds both public keys. The design never derives one key from another.
+- A composite signing key is two independent 32-byte seeds: one for ML-DSA-65 and one for Ed25519. A forgery needs a break of both algorithms. If ML-DSA-65 or the `ml-dsa` crate fails, each signature is still as strong as Ed25519 alone. Wire format (WIR-10) gives the verify rule.
+- ML-DSA-65 signing uses the hedged mode of FIPS 204, with 32 random bytes from the operating system CSPRNG. The test vectors use the deterministic mode.
 - X-Wing combines ML-KEM-768 and X25519. A sealed key set stays secret if either of the two stays secure, so the hybrid is never weaker than X25519 alone.
 - An X-Wing public key is 1,216 bytes, and each sealed key set adds about 1,120 bytes for the encapsulation. A grant for 10 epochs is about 13 KB.
 - The device ID is the SHA-256 hash of the two device public keys, so an ID cannot name a different key.
@@ -623,6 +628,7 @@ Audit status. The audits covered older major versions than the versions in use.
 - NCC Group reviewed the `chacha20poly1305` crate in 2020 and found no vulnerability. The report does not cover XChaCha20.
 - `hpke` has no paid audit. Its documentation states that Cloudflare reviewed version 0.8. Version 0.14 uses newer major versions of its dependencies.
 - `ml-kem` and `x-wing` from RustCrypto have no independent audit. The `ml-kem` README states this. The test vectors check correctness, but not timing side channels.
+- `ml-dsa` 0.1.2 from RustCrypto has no independent audit. Its README states this. CI checks it against the NIST ACVP ML-DSA-65 key generation, signature generation and signature verification vectors, and against Go `crypto/mldsa` through the composite vectors. These vectors check correctness, but not timing side channels. A timing leak in signing can reveal the ML-DSA-65 key of a device. The Ed25519 component then still protects each signature.
 - CI checks `hpke` against the RFC 9180 test vectors and the MLKEM768-X25519 vectors in `draft-ietf-hpke-pq`. A separate harness opens key sets from `hpke` with the Go standard library `crypto/hpke`, and the reverse. The Go API takes no fixed ephemeral key, so the harness cannot reproduce the RFC vectors in Go.
 
 The shared test vectors also include all 914 Ed25519 vectors from the C2SP CCTV set, so the verification behaviour is recorded.
@@ -683,7 +689,9 @@ T1. The relay operator, the hosting provider, or a thief copies the relay storag
 - The storage holds only ciphertext, public keys, signed records and sealed key sets.
 - No key that decrypts app data exists on the relay.
 - Key sets use X-Wing, so a party that keeps a copy now cannot open them later with a large quantum computer, if ML-KEM-768 stays secure.
-- Limit: Ed25519 signatures are not post-quantum. A quantum attacker can forge records only while devices still verify them, and a new record version can change the signature scheme.
+- Each signature is a composite of ML-DSA-65 and Ed25519 (Wire format, WIR-10). A party that forges Ed25519 signatures, by a classical attack or a quantum computer, must also forge ML-DSA-65.
+- Limit: until release 0.3.0, the level 1 formats sign with Ed25519 alone. A party that forges Ed25519 can then forge an epoch record and choose the next app key (docs/designs/pq-signatures.md "Background").
+- Limit: passkeys use classical algorithms. A forged passkey sign-in gives a setup token, and a setup token creates a new space only (C42).
 
 T2. An attacker steals the user's sign-in session or sign-in account.
 
@@ -888,7 +896,7 @@ Protocol:
 - C22. Where does the engine keep its sync state? In its own SQLite file in a directory that the host app gives it, with the verified log. If every app saves engine state itself, every app must get crash safety right.
 - C23. Versioning policy? Frozen record types, algorithms fixed by the record version, fail closed on an unknown security record type, a signed space write level (C30), relay first, forward-only migrations. The rules start at the first public release.
 - C24. How do the app database and the engine state stay consistent after a crash? A transactional outbox for push, and pull by applied position from the full engine log (C31). The engine cannot write the app database without a tie to its storage engine. A rule that every merge is idempotent fails for changes such as counter increments.
-- C25. Crypto primitives? Ed25519, SHA-256, XChaCha20-Poly1305, HKDF-SHA256 and HPKE with X-Wing (C27). All except XChaCha20-Poly1305 have an RFC. All have Rust crates with an audit of an older version, and a random nonce is safe for many devices that share one key.
+- C25. Crypto primitives? A composite of ML-DSA-65 and Ed25519 for signatures, SHA-256, XChaCha20-Poly1305, HKDF-SHA256 and HPKE with X-Wing (C27). ML-DSA-65 has FIPS 204. All others except XChaCha20-Poly1305 have an RFC. The NSA advisory of 2026-12-02 lists EdDSA for replacement, so Ed25519 alone is not enough. The composite stays as strong as Ed25519 if ML-DSA-65 fails (docs/designs/pq-signatures.md). Each crate except `ml-dsa`, `ml-kem` and `x-wing` has an audit of an older version, and a random nonce is safe for many devices that share one key.
 - C26. Use the `hpke` crate without a paid audit? Yes. It uses common RustCrypto and dalek primitive crates, and CI checks it against the RFC 9180 vectors and Go `crypto/hpke`. Cryspen published vulnerabilities in `hpke-rs` before 0.6.0 in 2026, including nonce reuse (RUSTSEC-2026-0071).
 - C27. Post-quantum key sealing in v1? Yes, with X-Wing (MLKEM768-X25519). Key sets stay on the relay, in backups and in exports for the life of a space, so a party can copy them now and open X25519 key sets later. X-Wing is a hybrid, so it is never weaker than X25519. The `hpke` crate 0.14 and Go 1.26 `crypto/hpke` ship it, and IANA lists KEM ID 0x647A. The IETF draft has no RFC date. If the final RFC differs, a new record version changes the KEM. The cost is about 1.2 KB for each public key and each sealed key set, and crates with no independent audit.
 - C28. Is a short code alone enough for enrollment? No. A relay can try many keys until a 6-digit code matches. A commit before reveal step leaves one guess for each session, and the user confirms the code on both devices.

@@ -6,6 +6,10 @@ A tag `v<version>` makes a GitHub release with the notes of its section. The Pyt
 
 ## [Unreleased]
 
+### Added
+
+- The composite ML-DSA-65 and Ed25519 signature of `PROTOCOL.md` 7.4 in the `protocol` crate, with shared vectors and the NIST ACVP ML-DSA-65 vectors. No format uses it yet.
+
 ### Changed
 
 - The relay webhook client offers the X25519MLKEM768 hybrid post-quantum key exchange first, with X25519 as the fallback. It uses the `aws-lc-rs` provider of rustls, not `ring`.

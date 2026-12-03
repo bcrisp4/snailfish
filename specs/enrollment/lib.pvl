@@ -4,6 +4,10 @@
 type skey.
 type kskey.
 type pkey.
+type mskey.
+type eskey.
+type mpkey.
+type epkey.
 type kpkey.
 type nonce.
 type sess.
@@ -21,6 +25,11 @@ const vConfUnsigned: variant.
 const vConfNoMeta: variant.
 const vUserBlind: variant.
 const vEarlyUpload: variant.
+(* The composite signature variants. vNone and vMldsaBroken are the design with
+   one component broken. vEdOnly and vMldsaOnly verify one component only. *)
+const vMldsaBroken: variant.
+const vEdOnly: variant.
+const vMldsaOnly: variant.
 
 (* The network, and the relay, are the attacker. *)
 free c: channel.
@@ -33,9 +42,11 @@ free ok_n: channel [private].
 (* Long-term keys of the trusted device, the recovery signing key, the space
    app key, and the local data of each new device. The user types the
    recovery key on the trusted device to sign a grant with it (M4 decision 1). *)
-free skT: skey [private].
+free skTm: mskey [private].
+free skTe: eskey [private].
 free dkT: kskey [private].
-free skR: skey [private].
+free skRm: mskey [private].
+free skRe: eskey [private].
 free appk: bitstring [private].
 free ndata: bitstring [private].
 
@@ -44,12 +55,49 @@ const lconf: bitstring.
 const lgrant: bitstring.
 const lcp: bitstring.
 
-(* Ed25519 as an ideal signature. *)
-fun pk(skey): pkey.
-fun sign(bitstring, skey): bitstring.
-reduc forall m: bitstring, k: skey; checksig(sign(m, k), pk(k)) = m.
+(* The composite signature of PROTOCOL.md 7.4: one ML-DSA-65 key and one
+   Ed25519 key. Each component is an ideal signature. Both components sign the
+   same message. The label and the two message encodings are byte-level
+   details, so the model leaves them out. *)
+fun mpk(mskey): mpkey.
+fun epk(eskey): epkey.
+fun msign(bitstring, mskey): bitstring.
+fun esign(bitstring, eskey): bitstring.
+reduc forall m: bitstring, k: mskey; mcheck(msign(m, k), mpk(k)) = m.
+reduc forall m: bitstring, k: eskey; echeck(esign(m, k), epk(k)) = m.
 (* A signature does not hide its message. *)
-reduc forall m: bitstring, k: skey; getmess(sign(m, k)) = m.
+reduc forall m: bitstring, k: mskey; mgetmess(msign(m, k)) = m.
+reduc forall m: bitstring, k: eskey; egetmess(esign(m, k)) = m.
+
+(* A composite key, public key and signature are pairs. The attacker can split
+   them and join any two components, also of different keys. *)
+fun sk(mskey, eskey): skey [data].
+fun cpk(mpkey, epkey): pkey [data].
+fun csig(bitstring, bitstring): bitstring [data].
+letfun pk(k: skey) = let sk(a, b) = k in cpk(mpk(a), epk(b)).
+letfun sign(m: bitstring, k: skey) = let sk(a, b) = k in csig(msign(m, a), esign(m, b)).
+letfun getmess(s: bitstring) = let csig(x, y) = s in mgetmess(x).
+
+(* The one verify function of PROTOCOL.md 7.4: both components must verify the
+   same message. vEdOnly and vMldsaOnly check one component only.
+   Rules: [WIR-10] *)
+letfun checksig(v: variant, s: bitstring, p: pkey) =
+  let csig(x, y) = s in
+  let cpk(pm, pe) = p in
+  if v = vEdOnly then echeck(y, pe)
+  else if v = vMldsaOnly then mcheck(x, pm)
+  else (let m = mcheck(x, pm) in if echeck(y, pe) = m then m).
+
+(* The broken component. The attacker holds that component of each honest
+   key: the Ed25519 part for vNone and vEdOnly, the ML-DSA part for
+   vMldsaBroken and vMldsaOnly. *)
+const mnone: mskey.
+const enone: eskey.
+letfun mldsaBroken(v: variant) = v = vMldsaBroken || v = vMldsaOnly.
+letfun leak(v: variant, a: mskey, b: eskey) = if mldsaBroken(v) then (a, enone) else (mnone, b).
+
+letfun skT = sk(skTm, skTe).
+letfun skR = sk(skRm, skRe).
 
 (* The app cipher: the new device encrypts its local data with the app key. *)
 fun senc(bitstring, bitstring): bitstring.
@@ -93,8 +141,8 @@ letfun cmsg(v: variant, s: sess, nt: nonce, kt: devkeys, kn: devkeys) =
   else commit(s, nt, kt, kn).
 (* A grant is valid if the trusted device of the transcript or the recovery
    key of the genesis record signs it. Rules: [ENR-8] [ENR-9] *)
-letfun grantmsg(g: bitstring, kt: devkeys) =
-  let m = checksig(g, sigpk(kt)) in m else checksig(g, pk(skR)).
+letfun grantmsg(v: variant, g: bitstring, kt: devkeys) =
+  let m = checksig(v, g, sigpk(kt)) in m else checksig(v, g, pk(skR)).
 letfun cmeta(v: variant, meta: bitstring) =
   if v = vConfNoMeta then lconf else meta.
 
@@ -164,7 +212,7 @@ let T(v: variant, s: sess) =
   event TIn3(ti, cf);
   let cmt = cmeta(v, meta) in
   let tr = (lconf, s, kt, kn, cmt, nT, nN) in
-  if v = vConfUnsigned || checksig(cf, sigpk(kn)) = tr then
+  if v = vConfUnsigned || checksig(v, cf, sigpk(kn)) = tr then
   let keys(pkN, kN) = kn in
   in(c, byRecovery: bool);
   let gk = if byRecovery then skR else skT in
@@ -216,15 +264,19 @@ let N(v: variant, skN: skey, s: sess) =
     let (=lgrant, =kn, =meta, se: bitstring) = getmess(grant) in
     out(c, senc(ndata, adec(se, dkN)))
   ) | (
-    let (=lgrant, =kn, =meta, sealed: bitstring) = grantmsg(grant, kt) in
+    let (=lgrant, =kn, =meta, sealed: bitstring) = grantmsg(v, grant, kt) in
     let r = ext(prev, grant) in
-    if (v = vCpUnsigned && cp = (lcp, r)) || (v <> vCpUnsigned && checksig(cp, sigpk(kt)) = (lcp, r)) then
+    if (v = vCpUnsigned && cp = (lcp, r)) || (v <> vCpUnsigned && checksig(v, cp, sigpk(kt)) = (lcp, r)) then
     let k = adec(sealed, dkN) in
     event NAccepts(s, kt, kn, meta, r);
     out(c, senc(ndata, k))
   ).
 
-let NScans(v: variant) = new skN: skey; in(c, s: sess); event NIn1(skN, s); N(v, skN, s).
+let NScans(v: variant) =
+  new skNm: mskey; new skNe: eskey;
+  let skN = sk(skNm, skNe) in
+  out(c, leak(v, skNm, skNe));
+  in(c, s: sess); event NIn1(skN, s); N(v, skN, s).
 
 (* A confirm press names the code on the screen where it happens. Without the code,
    ProVerif would let one T session take a confirm that the user gave to another
@@ -241,7 +293,10 @@ let User(v: variant) =
   out(ok_n, (sn, c2)).
 
 let System(v: variant) =
-  out(c, pk(skR)); (!TScans(v) | !NScans(v) | !User(v)).
+  out(c, pk(skR));
+  out(c, leak(v, skTm, skTe));
+  out(c, leak(v, skRm, skRe));
+  (!TScans(v) | !NScans(v) | !User(v)).
 
 (* Queries. *)
 

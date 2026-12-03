@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use snailfish as codec;
-use snailfish::{Envelope, PayloadClass};
+use snailfish::{CompositeCheck, Envelope, PayloadClass};
 
 fn load(name: &str) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -171,6 +171,33 @@ fn envelopes_strict_json_and_recovery_keys() {
         codec::classify("snailfish.grant.v2"),
         PayloadClass::UpdateRequired
     );
+}
+
+/// `vectors/composite.json` (`PROTOCOL.md` 7.4): each key from its seeds,
+/// each valid case, and the failed step of each invalid case.
+#[test]
+fn composite_signatures() {
+    let v = load("composite.json");
+    let mut keys = std::collections::BTreeMap::new();
+    for k in v["keys"].as_array().unwrap() {
+        let pk = codec::composite_public_key(&hex(&k["mldsa_seed"]), &hex(&k["ed_seed"])).unwrap();
+        assert_eq!(pk, hex(&k["sign_pk"]));
+        keys.insert(s(&k["name"]).to_owned(), pk);
+    }
+    assert!(codec::composite_public_key(&[0; 31], &[0; 32]).is_err());
+    for c in v["valid"].as_array().unwrap() {
+        let got = codec::composite_verify(&keys[s(&c["key"])], &hex(&c["msg"]), &hex(&c["sig"]));
+        assert_eq!(got, CompositeCheck::Valid, "case {}", c["name"]);
+    }
+    for c in v["invalid"].as_array().unwrap() {
+        let want = match s(&c["error"]) {
+            "length" => CompositeCheck::BadLength,
+            "key" => CompositeCheck::BadKey,
+            _ => CompositeCheck::BadSignature,
+        };
+        let got = codec::composite_verify(&hex(&c["sign_pk"]), &hex(&c["msg"]), &hex(&c["sig"]));
+        assert_eq!(got, want, "case {}", c["name"]);
+    }
 }
 
 #[test]

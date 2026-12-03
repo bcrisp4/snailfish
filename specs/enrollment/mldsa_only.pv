@@ -1,0 +1,2 @@
+(* Variant vMldsaOnly. Run: proverif -lib lib.pvl mldsa_only.pv *)
+process System(vMldsaOnly)

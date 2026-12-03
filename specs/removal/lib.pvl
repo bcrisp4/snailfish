@@ -5,6 +5,10 @@
 type skey.
 type kskey.
 type pkey.
+type mskey.
+type eskey.
+type mpkey.
+type epkey.
 type kpkey.
 type variant.
 
@@ -13,11 +17,17 @@ const vNone: variant.
 const vSealToRemoved: variant.
 const vEpochUnsigned: variant.
 const vSealToOldRecovery: variant.
+(* The composite signature variants. vNone and vMldsaBroken are the design with
+   one component broken. vEdOnly and vMldsaOnly verify one component only. *)
+const vMldsaBroken: variant.
+const vEdOnly: variant.
+const vMldsaOnly: variant.
 
 free c: channel.
 
 (* The trusted device T and the device S that stays. *)
-free skT: skey [private].
+free skTm: mskey [private].
+free skTe: eskey [private].
 free dkT: kskey [private].
 free dkS: kskey [private].
 (* The data that S encrypts after it verifies the new epoch. *)
@@ -25,9 +35,11 @@ free sdata: bitstring [private].
 
 (* The stolen device X and the stolen first recovery key R0. The attacker
    holds their private keys and the epoch 1 app key, which X held (T8, T9). *)
-free skX: skey.
+free skXm: mskey.
+free skXe: eskey.
 free dkX: kskey.
-free skR0: skey.
+free skR0m: mskey.
+free skR0e: eskey.
 free dkR0: kskey.
 free appk1: bitstring.
 
@@ -35,11 +47,50 @@ const lepoch: bitstring.
 const lrec: bitstring.
 const lproof: bitstring.
 
-(* Ed25519 as an ideal signature. *)
-fun pk(skey): pkey.
-fun sign(bitstring, skey): bitstring.
-reduc forall m: bitstring, k: skey; checksig(sign(m, k), pk(k)) = m.
-reduc forall m: bitstring, k: skey; getmess(sign(m, k)) = m.
+(* The composite signature of PROTOCOL.md 7.4: one ML-DSA-65 key and one
+   Ed25519 key. Each component is an ideal signature. Both components sign the
+   same message. The label and the two message encodings are byte-level
+   details, so the model leaves them out. *)
+fun mpk(mskey): mpkey.
+fun epk(eskey): epkey.
+fun msign(bitstring, mskey): bitstring.
+fun esign(bitstring, eskey): bitstring.
+reduc forall m: bitstring, k: mskey; mcheck(msign(m, k), mpk(k)) = m.
+reduc forall m: bitstring, k: eskey; echeck(esign(m, k), epk(k)) = m.
+(* A signature does not hide its message. *)
+reduc forall m: bitstring, k: mskey; mgetmess(msign(m, k)) = m.
+reduc forall m: bitstring, k: eskey; egetmess(esign(m, k)) = m.
+
+(* A composite key, public key and signature are pairs. The attacker can split
+   them and join any two components, also of different keys. *)
+fun sk(mskey, eskey): skey [data].
+fun cpk(mpkey, epkey): pkey [data].
+fun csig(bitstring, bitstring): bitstring [data].
+letfun pk(k: skey) = let sk(a, b) = k in cpk(mpk(a), epk(b)).
+letfun sign(m: bitstring, k: skey) = let sk(a, b) = k in csig(msign(m, a), esign(m, b)).
+letfun getmess(s: bitstring) = let csig(x, y) = s in mgetmess(x).
+
+(* The one verify function of PROTOCOL.md 7.4: both components must verify the
+   same message. vEdOnly and vMldsaOnly check one component only.
+   Rules: [WIR-10] *)
+letfun checksig(v: variant, s: bitstring, p: pkey) =
+  let csig(x, y) = s in
+  let cpk(pm, pe) = p in
+  if v = vEdOnly then echeck(y, pe)
+  else if v = vMldsaOnly then mcheck(x, pm)
+  else (let m = mcheck(x, pm) in if echeck(y, pe) = m then m).
+
+(* The broken component. The attacker holds that component of each honest
+   key: the Ed25519 part for vNone and vEdOnly, the ML-DSA part for
+   vMldsaBroken and vMldsaOnly. *)
+const mnone: mskey.
+const enone: eskey.
+letfun mldsaBroken(v: variant) = v = vMldsaBroken || v = vMldsaOnly.
+letfun leak(v: variant, a: mskey, b: eskey) = if mldsaBroken(v) then (a, enone) else (mnone, b).
+
+letfun skT = sk(skTm, skTe).
+letfun skX = sk(skXm, skXe).
+letfun skR0 = sk(skR0m, skR0e).
 
 (* X-Wing as an ideal KEM. A key set seals a key to one recipient. *)
 fun kpub(kskey): kpkey.
@@ -64,7 +115,7 @@ letfun removedSet(v: variant, k: bitstring) =
 letfun recSet(v: variant, kR1: kpkey, k: bitstring) =
   if v = vSealToOldRecovery then kset(kpub(dkR0), aenc(k, kpub(dkR0))) else kset(kR1, aenc(k, kR1)).
 letfun epochmsg(v: variant, e: bitstring) =
-  if v = vEpochUnsigned then getmess(e) else checksig(e, pk(skT)).
+  if v = vEpochUnsigned then getmess(e) else checksig(v, e, pk(skT)).
 
 event TRotates(bitstring).
 event SAccepts(bitstring).
@@ -75,7 +126,10 @@ event SAccepts(bitstring).
    with a new app key, sealed to S, to T and to the current recovery key R1.
    Rules: [LOG-2] [LOG-8] *)
 let T(v: variant) =
-  new skR1: skey;
+  new skR1m: mskey;
+  new skR1e: eskey;
+  let skR1 = sk(skR1m, skR1e) in
+  out(c, leak(v, skR1m, skR1e));
   new dkR1: kskey;
   let kR1 = kpub(dkR1) in
   let prf = sign((lproof, pk(skR1), kR1), skR1) in
@@ -96,8 +150,8 @@ let T(v: variant) =
    the block decide it (specs/spacelog, T8). *)
 let S(v: variant) =
   in(c, rr: bitstring);
-  let (=lrec, pR1: pkey, kR1: kpkey, prf: bitstring, rset: bitstring) = checksig(rr, pk(skR0)) in
-  if checksig(prf, pR1) = (lproof, pR1, kR1) then
+  let (=lrec, pR1: pkey, kR1: kpkey, prf: bitstring, rset: bitstring) = checksig(v, rr, pk(skR0)) in
+  if checksig(v, prf, pR1) = (lproof, pR1, kR1) then
   in(c, er: bitstring);
   let (=lepoch, =pk(skX), cm: bitstring, sset: bitstring, tset: bitstring, rcs: bitstring) = epochmsg(v, er) in
   let kset(=kpub(dkS), sealed: bitstring) = sset in
@@ -110,6 +164,7 @@ let S(v: variant) =
 
 let System(v: variant) =
   out(c, (pk(skT), kpub(dkT), kpub(dkS)));
+  out(c, leak(v, skTm, skTe));
   (!T(v) | !S(v)).
 
 (* (a) The removed device X and the stolen recovery key R0 never learn a key
