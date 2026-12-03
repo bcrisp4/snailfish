@@ -827,13 +827,13 @@ mod tests {
 
     #[test]
     fn token_request_round_trip_and_refusals() {
-        let sk = crate::sig::SecretKey::from_seed(&[1; 32]);
+        let sk = crate::composite::SecretKey::from_seeds(&[1; 32], &[1; 32]);
         let r = TokenRequest {
             code: [9; 32],
             verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into(),
             redirect_uri: "com.example.tasks:/cb".into(),
             device: Keys {
-                sign: sk.public(),
+                sign: Box::new(sk.public()),
                 seal: Box::new(crate::keys::seal_public(&[2; 32])),
             },
         };

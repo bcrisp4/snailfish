@@ -950,8 +950,11 @@ fn without_relay_time_the_device_clock_signs() {
     ea.set_clock(|| 1_000_000);
     let mut s = ea.start_sync();
     s.next_request(&mut ea).unwrap();
-    let info =
-        snailfish_protocol::wire::info_body(&[1], &snailfish_protocol::wire::Limits::default(), 1);
+    let info = snailfish_protocol::wire::info_body(
+        &[MAX_LEVEL],
+        &snailfish_protocol::wire::Limits::default(),
+        1,
+    );
     s.handle_response(&mut ea, 200, &[], &info).unwrap();
     let req = s.next_request(&mut ea).unwrap().unwrap();
     let input = &req
@@ -1022,7 +1025,11 @@ fn shorter_relay_log_with_another_digest_stops_and_proxy_page_pauses() {
         &mut ea,
         200,
         &[],
-        &snailfish_protocol::wire::info_body(&[1], &snailfish_protocol::wire::Limits::default(), 1),
+        &snailfish_protocol::wire::info_body(
+            &[MAX_LEVEL],
+            &snailfish_protocol::wire::Limits::default(),
+            1,
+        ),
     )
     .unwrap();
     let req = s.next_request(&mut ea).unwrap().unwrap();
@@ -1041,18 +1048,25 @@ fn shorter_relay_log_with_another_digest_stops_and_proxy_page_pauses() {
     assert!(matches!(ea.status(), Status::Fork { .. }));
 }
 
-/// [VER-11]: a relay whose info has a readable `levels` list without this
-/// engine level stops sync with `relay too old`, also if the rest of the
-/// info has another form. An unreadable info is `relay unavailable`.
+/// [VER-11], `PROTOCOL.md` 10.4: a relay whose info has a readable `levels`
+/// list without this engine level stops sync, and the status names the side
+/// that needs the update, also if the rest of the info has another form. A
+/// relay of release 0.2 lists `[1]`: `relay too old`. A relay with only
+/// higher levels: `update required`. An unreadable info is
+/// `relay unavailable`.
 #[test]
-fn relay_without_engine_level_is_too_old() {
+fn relay_without_engine_level_names_the_update() {
     let (w, a, _) = World::new();
     let mut ea = w.engine(&a);
     for (body, want) in [
-        (&br#"{"levels":[0]}"#[..], Status::RelayTooOld),
-        (br#"{"levels":[0],"limits":{}}"#, Status::RelayTooOld),
-        (br#"{"levels":"1"}"#, Status::RelayUnavailable),
-        (br#"{"levels":[1]}"#, Status::RelayUnavailable),
+        (&br#"{"levels":[1]}"#[..], Status::RelayTooOld),
+        (br#"{"levels":[1],"limits":{}}"#, Status::RelayTooOld),
+        (br#"{"levels":[]}"#, Status::RelayTooOld),
+        (br#"{"levels":[1,3]}"#, Status::RelayTooOld),
+        (br#"{"levels":[3]}"#, Status::UpdateRequired),
+        (br#"{"levels":[3,4],"limits":{}}"#, Status::UpdateRequired),
+        (br#"{"levels":"2"}"#, Status::RelayUnavailable),
+        (br#"{"levels":[2]}"#, Status::RelayUnavailable),
     ] {
         let mut s = ea.start_sync();
         s.next_request(&mut ea).unwrap();
@@ -1072,8 +1086,11 @@ fn empty_pages_with_has_more_end_the_exchange() {
     let head = ea.verified_head().unwrap();
     let mut s = ea.start_sync();
     s.next_request(&mut ea).unwrap();
-    let info =
-        snailfish_protocol::wire::info_body(&[1], &snailfish_protocol::wire::Limits::default(), 1);
+    let info = snailfish_protocol::wire::info_body(
+        &[MAX_LEVEL],
+        &snailfish_protocol::wire::Limits::default(),
+        1,
+    );
     s.handle_response(&mut ea, 200, &[], &info).unwrap();
     let empty = snailfish_protocol::wire::fetch_response(
         &[],
@@ -1155,8 +1172,8 @@ fn sync_appends_the_grants_before_the_changes() {
     assert_eq!(
         appends,
         vec![
-            vec!["snailfish.grant.v1".to_owned()],
-            vec!["snailfish.change.v1".to_owned()]
+            vec!["snailfish.grant.v2".to_owned()],
+            vec!["snailfish.change.v2".to_owned()]
         ]
     );
     assert!(
@@ -1236,7 +1253,8 @@ fn relay_head_with_another_digest_stops() {
 /// grant outbox of A, as an enrollment does after the confirmation.
 fn queue_grant(ea: &Engine, name: &str) -> DeviceKeys {
     let k = new_device_keys().unwrap();
-    let sign = snailfish_protocol::sig::SecretKey::from_seed(&k.sign_seed).public();
+    let sign =
+        Box::new(snailfish_protocol::composite::SecretKey::from_bytes(&k.sign_seed).public());
     let seal = Box::new(keys::seal_public(&k.seal_seed));
     let d = snailfish_protocol::records::Device {
         id: keys::device_id(&sign, &seal),
@@ -1420,7 +1438,7 @@ fn request_headers_and_envelope_keyid() {
         if req.url.ends_with("/append") {
             let items = snailfish_protocol::wire::parse_append(&req.body, 100).unwrap();
             for raw in items.into_iter().flatten() {
-                if raw.envelope.payload_type == "snailfish.change.v1" {
+                if raw.envelope.payload_type == "snailfish.change.v2" {
                     let v: serde_json::Value = serde_json::from_str(&raw.json).unwrap();
                     assert_eq!(v["signatures"][0]["keyid"], ea.device_id());
                 }
@@ -1453,13 +1471,17 @@ fn fetched_duplicate_change_id_stops() {
     };
     let payload =
         snailfish_protocol::write::change(&ea.log_id, &ea.device_id, &base, 1, &cid, &[0; 40]);
-    let sig = ea.sign.sign_record("snailfish.change.v1", &payload);
-    let env = snailfish_protocol::envelope::write_json("snailfish.change.v1", &payload, &sig, "k");
-    let rh = snailfish_protocol::hash::record_hash("snailfish.change.v1", &payload, &sig);
+    let sig = Box::new(
+        ea.sign
+            .sign_record("snailfish.change.v2", &payload)
+            .unwrap(),
+    );
+    let env = snailfish_protocol::envelope::write_json("snailfish.change.v2", &payload, &sig, "k");
+    let rh = snailfish_protocol::hash::record_hash("snailfish.change.v2", &payload, &sig);
     let digest = snailfish_protocol::hash::digest_next(
         &head.digest,
         head.position + 1,
-        &snailfish_protocol::hash::entry_hash("snailfish.change.v1", Some(&cid), &rh),
+        &snailfish_protocol::hash::entry_hash("snailfish.change.v2", Some(&cid), &rh),
     );
     let body = snailfish_protocol::wire::fetch_response(
         &[(head.position + 1, env.into())],
@@ -1486,7 +1508,7 @@ fn fetched_grant_below_the_write_level_stops() {
     let dir = tempfile::tempdir().unwrap();
     let ka = new_device_keys().unwrap();
     let kb = new_device_keys().unwrap();
-    let mut setup = create_space(
+    let setup = create_space(
         APP,
         &NewDevice {
             keys: ka.clone(),
@@ -1494,38 +1516,17 @@ fn fetched_grant_below_the_write_level_stops() {
         },
     )
     .unwrap();
-    // Raise the genesis write level to 2 by hand: the engine writes level 1
-    // grants, so the grant to B is below the write level.
-    let g = snailfish_protocol::envelope::Envelope::parse(setup.envelopes[0].as_bytes()).unwrap();
-    let text = String::from_utf8(g.payload).unwrap().replacen(
-        "\"level\":1,\"device\"",
-        "\"level\":2,\"device\"",
-        1,
-    );
-    assert!(text.contains("\"level\":2,\"device\""));
-    let secret_hint = &setup.recovery_key;
-    let secret = snailfish_protocol::recovery::parse(secret_hint).unwrap();
-    let (rs, _) = snailfish_protocol::recovery::derive(&secret);
-    let rk = snailfish_protocol::sig::SecretKey::from_seed(&rs);
-    let sig = rk.sign_record("snailfish.genesis.v1", text.as_bytes());
-    setup.envelopes[0] = snailfish_protocol::envelope::write_json(
-        "snailfish.genesis.v1",
-        text.as_bytes(),
-        &sig,
-        "r",
-    );
     let log = decode_id::<16>(&setup.log_id, "l_").unwrap();
     let mut view = snailfish_protocol::space::MemorySpace::new(log);
     let genv =
         snailfish_protocol::envelope::Envelope::parse(setup.envelopes[0].as_bytes()).unwrap();
     view.apply(&snailfish_protocol::space::check_genesis(&genv, &log, None).unwrap());
-    // The grant's base digest is for the old genesis, so build the fetch
-    // from the protocol view and check the engine refuses the record.
+    // The genesis write level is 2. A device of release 0.2 states level 1.
     let head = snailfish_protocol::records::Position {
         position: 1,
         digest: view.digests[1],
     };
-    let grant = grant_envelope(&log, &ka, &head, &kb, "B");
+    let grant = grant_envelope_at(&log, &ka, &head, &kb, "B", 1);
     let grant = snailfish_protocol::envelope::Envelope::parse(grant.as_bytes()).unwrap();
     let v = snailfish_protocol::space::check_append(
         &view,
@@ -1533,7 +1534,12 @@ fn fetched_grant_below_the_write_level_stops() {
         snailfish_protocol::space::Mode::Verify,
     );
     assert!(
-        matches!(v, snailfish_protocol::space::Verdict::Refused(_)),
+        matches!(
+            &v,
+            snailfish_protocol::space::Verdict::Refused(
+                snailfish_protocol::space::Refusal::InvalidRecord(why)
+            ) if why.contains("write level")
+        ),
         "{v:?}"
     );
     let _ = (dir, ka);
@@ -1817,59 +1823,83 @@ fn sign_in_debug_hides_the_verifier() {
     assert!(!text.contains("verifier"), "{text}");
 }
 
-/// [VER-15]: a version 1 state file (M1) migrates forward to the current
-/// schema and keeps its relay info.
+/// docs/designs/pq-signatures.md "Rollout", [FRK-6]: a state file at each
+/// schema version of release 0.2 or older holds Ed25519 records, so the
+/// engine refuses it with `RecreateRequired` and does not change it. A new
+/// file goes through every schema step to the current version. Without
+/// this, the app could not tell this refusal from a storage fault, and could
+/// not reset the space.
 #[test]
-fn version_1_state_file_migrates() {
+fn level_1_state_files_are_refused_and_not_changed() {
     let (w, _, _) = World::new();
-    let tmp = tempfile::tempdir().unwrap();
-    {
-        let db = Connection::open(tmp.path().join(STATE_FILE)).unwrap();
-        db.execute_batch(
-            "CREATE TABLE relay_info (id INTEGER PRIMARY KEY CHECK (id = 1), body BLOB NOT NULL);
-             INSERT INTO relay_info VALUES (1, x'7b7d');
-             PRAGMA user_version = 1;",
-        )
-        .unwrap();
-    }
-    let e = Engine::open(tmp.path(), w.space(), &w.keys[1]).unwrap();
-    let v: i64 =
-        e.db.pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-    assert_eq!(v, SCHEMA_VERSION);
-    let body: Vec<u8> =
-        e.db.query_row("SELECT body FROM relay_info", [], |r| r.get(0))
-            .unwrap();
-    assert_eq!(body, b"{}");
-    assert_eq!(e.outbox_len().unwrap(), 0);
-}
-
-/// [VER-15]: a state file at each older schema version migrates forward
-/// and keeps its relay info. A step that runs twice fails to open the file.
-#[test]
-fn every_older_state_file_migrates() {
-    let (w, _, _) = World::new();
-    for version in 1..crate::state::MIGRATIONS.len() {
+    assert_eq!(
+        usize::try_from(SCHEMA_VERSION).unwrap(),
+        crate::state::MIGRATIONS.len()
+    );
+    for version in 1..=crate::LEVEL_1_SCHEMA_VERSION {
         let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(STATE_FILE);
         {
-            let db = Connection::open(tmp.path().join(STATE_FILE)).unwrap();
-            for step in &crate::state::MIGRATIONS[..version] {
+            let db = Connection::open(&path).unwrap();
+            for step in &crate::state::MIGRATIONS[..usize::try_from(version).unwrap()] {
                 db.execute_batch(step).unwrap();
             }
             db.execute("INSERT INTO relay_info VALUES (1, x'7b7d')", [])
                 .unwrap();
         }
-        let e = Engine::open(tmp.path(), w.space(), &w.keys[1])
-            .unwrap_or_else(|err| panic!("version {version}: {err}"));
-        let v: i64 =
-            e.db.pragma_query_value(None, "user_version", |r| r.get(0))
-                .unwrap();
-        assert_eq!(v, SCHEMA_VERSION, "version {version}");
-        let body: Vec<u8> =
-            e.db.query_row("SELECT body FROM relay_info", [], |r| r.get(0))
-                .unwrap();
-        assert_eq!(body, b"{}", "version {version}");
+        let before = std::fs::read(&path).unwrap();
+        let err = Engine::open(tmp.path(), w.space(), &w.keys[1]).err();
+        assert_eq!(
+            err,
+            Some(EngineError::RecreateRequired {
+                cause: "state file".into()
+            }),
+            "version {version}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before, "version {version}");
     }
+    let tmp = tempfile::tempdir().unwrap();
+    let e = Engine::open(tmp.path(), w.space(), &w.keys[1]).unwrap();
+    let v: i64 =
+        e.db.pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+    assert_eq!(v, SCHEMA_VERSION);
+}
+
+/// docs/designs/pq-signatures.md "Rollout": a key store item of release 0.2
+/// (96 bytes, a 32-byte Ed25519 seed) gives `RecreateRequired`, and an item
+/// of another wrong length gives a key store error. The engine writes a
+/// 128-byte item. Without this, the app would treat an old item as a broken
+/// key store and not reset the space.
+#[test]
+fn level_1_key_store_item_is_refused() {
+    let (w, a, _) = World::new();
+    let store = MemStore::new();
+    for (len, want) in [
+        (
+            96,
+            Some(EngineError::RecreateRequired {
+                cause: "key store item".into(),
+            }),
+        ),
+        (
+            127,
+            Some(EngineError::KeyStore(
+                "the key item is 127 bytes, not 128".into(),
+            )),
+        ),
+    ] {
+        crate::keystore::KeyStore::store(store.as_ref(), &w.log_id, &vec![7u8; len]).unwrap();
+        let err = crate::keystore::open(&a.dir, w.space(), store.clone()).err();
+        assert_eq!(err, want, "{len} bytes");
+    }
+    assert_eq!(
+        EngineError::RecreateRequired {
+            cause: "state file".into()
+        }
+        .to_string(),
+        "recreate required: the state file is from release 0.2 (protocol level 1). Delete it, then create or enroll the space again"
+    );
 }
 
 /// [DLV-4]: `enqueue_many` takes exactly [`MAX_ENQUEUE`] rows.
@@ -1895,7 +1925,7 @@ fn enqueue_takes_500_rows() {
 #[test]
 fn device_keys_debug_hides_the_keys() {
     let k = DeviceKeys {
-        sign_seed: [0xab; 32],
+        sign_seed: [0xab; 64],
         seal_seed: [0xcd; 32],
         app_key: [0xef; 32],
     };
@@ -2437,10 +2467,23 @@ fn grant_envelope(
     new: &DeviceKeys,
     name: &str,
 ) -> String {
+    grant_envelope_at(log, by, base, new, name, MAX_LEVEL)
+}
+
+/// [`grant_envelope`] with the device level `level`.
+fn grant_envelope_at(
+    log: &[u8; 16],
+    by: &DeviceKeys,
+    base: &snailfish_protocol::records::Position,
+    new: &DeviceKeys,
+    name: &str,
+    level: u64,
+) -> String {
     use snailfish_protocol::records::{Author, Device, KeySet, Keys};
-    let sk = snailfish_protocol::sig::SecretKey::from_seed(&by.sign_seed);
+    let sk = snailfish_protocol::composite::SecretKey::from_bytes(&by.sign_seed);
     let by_id = keys::device_id(&sk.public(), &keys::seal_public(&by.seal_seed));
-    let nk = snailfish_protocol::sig::SecretKey::from_seed(&new.sign_seed).public();
+    let nk =
+        Box::new(snailfish_protocol::composite::SecretKey::from_bytes(&new.sign_seed).public());
     let seal = Box::new(keys::seal_public(&new.seal_seed));
     let id = keys::device_id(&nk, &seal);
     let sealed = keys::seal_key_set(&seal[..], log, &id, &[1], &[[7; 32]]).unwrap();
@@ -2448,7 +2491,7 @@ fn grant_envelope(
         id,
         keys: Keys { sign: nk, seal },
         name: name.into(),
-        level: MAX_LEVEL,
+        level,
     };
     let set = KeySet {
         to: Author::Device(id),
@@ -2457,8 +2500,8 @@ fn grant_envelope(
     };
     let payload =
         snailfish_protocol::write::grant(log, &Author::Device(by_id), base, &device, &set);
-    let sig = sk.sign_record("snailfish.grant.v1", &payload);
-    snailfish_protocol::envelope::write_json("snailfish.grant.v1", &payload, &sig, "d_")
+    let sig = Box::new(sk.sign_record("snailfish.grant.v2", &payload).unwrap());
+    snailfish_protocol::envelope::write_json("snailfish.grant.v2", &payload, &sig, "d_")
 }
 
 // ---------------------------------------------------------------- M4
@@ -2710,7 +2753,7 @@ fn recovery_key_signs_the_grant() {
     let (t, n) = w.enroll_b(&mut ea, Some(&rk), (true, true));
     assert_eq!((t, n), (EnrollState::Done, EnrollState::Done));
     let log = relay_log(&w, &ea);
-    assert_eq!(log[1].0, "snailfish.grant.v1");
+    assert_eq!(log[1].0, "snailfish.grant.v2");
     assert!(
         log[1].1.starts_with("r_"),
         "the recovery key signs: {log:?}"
@@ -2738,7 +2781,7 @@ fn stale_grant_after_another_grant_needs_a_new_confirmation() {
     w.exchange(&mut eb);
     w.exchange(&mut ea);
     let c_id = keys::device_id(
-        &snailfish_protocol::sig::SecretKey::from_seed(&keys_c.sign_seed).public(),
+        &snailfish_protocol::composite::SecretKey::from_bytes(&keys_c.sign_seed).public(),
         &keys::seal_public(&keys_c.seal_seed),
     );
     let g = state::grants(&ea.db).unwrap();
@@ -3202,7 +3245,7 @@ fn checkpoint_check_needs_the_hello_device_and_an_active_trusted_device() {
     // B itself became active at the checkpoint position: active there.
     let (st, _) = enroll_with_changed_checkpoint(|j, w| {
         let b = keys::device_id(
-            &snailfish_protocol::sig::SecretKey::from_seed(&w.keys[1].sign_seed).public(),
+            &snailfish_protocol::composite::SecretKey::from_bytes(&w.keys[1].sign_seed).public(),
             &keys::seal_public(&w.keys[1].seal_seed),
         );
         j.trusted = encode_id("d_", &b);
@@ -3314,6 +3357,60 @@ fn trusted_enrollment_fails_at_once_on_another_error() {
     te.handle_response(&mut ea, 404, &[], &body).unwrap();
     assert!(matches!(te.state(), EnrollState::Failed { ref cause } if cause.contains("expired")));
     assert_eq!(te.next_request(&mut ea).unwrap(), None);
+}
+
+/// [ENR-3], `PROTOCOL.md` 11.2 step 4, docs/designs/pq-signatures.md
+/// "Rollout": a new device of release 0.2 states level 1 in `new.hello`, and
+/// the space write level is 2. The trusted device cancels with "update the
+/// new device" and appends no grant. With level 2 the hello passes. Without
+/// this check, the trusted device would sign a grant that the relay refuses.
+#[test]
+fn trusted_device_cancels_a_new_device_below_the_write_level() {
+    for (level, cancelled) in [(1, true), (2, false)] {
+        let (mut w, mut ea) = world_with_new_b();
+        let head = ea.base().unwrap();
+        let mut te = TrustedEnrollment::new(&ea, None, None).unwrap();
+        w.open(&mut ea, &mut te);
+        let mut ne = NewEnrollment::new(URL, &w.keys[1], "B", te.payload()).unwrap();
+        for _ in 0..40 {
+            if let Some(mut req) = ne.next_request() {
+                let text = String::from_utf8(req.body.clone()).unwrap();
+                if text.contains("\"hello\"") {
+                    assert!(text.contains("\"level\":2"), "{text}");
+                    req.body = text
+                        .replace("\"level\":2", &format!("\"level\":{level}"))
+                        .into_bytes();
+                }
+                let (status, _, body) = w.send(&req);
+                ne.handle_response(status, &body).unwrap();
+            }
+            if let Some(req) = te.next_request(&mut ea).unwrap() {
+                let (status, headers, body) = w.send(&req);
+                te.handle_response(&mut ea, status, &headers, &body)
+                    .unwrap();
+            }
+            if matches!(
+                te.state(),
+                EnrollState::Failed { .. } | EnrollState::Compare { .. }
+            ) {
+                break;
+            }
+        }
+        let state = te.state();
+        if cancelled {
+            assert!(
+                matches!(&state, EnrollState::Failed { cause } if cause.contains("update the new device")),
+                "{state:?}"
+            );
+        } else {
+            assert!(
+                matches!(state, EnrollState::Compare { .. }),
+                "level {level}: {state:?}"
+            );
+        }
+        w.exchange(&mut ea);
+        assert_eq!(ea.base().unwrap(), head, "level {level}: no grant");
+    }
 }
 
 /// The engine state of an enrollment binds the space of `trusted.done`: a
@@ -3469,7 +3566,7 @@ fn enrolled_device_writes_its_app_key_to_the_key_store() {
 
     store.writable.store(true, Ordering::SeqCst);
     drop(crate::keystore::open(&pb, space.clone(), store.clone()).unwrap());
-    want.truncate(64);
+    want.truncate(96);
     want.extend_from_slice(&w.keys[0].app_key);
     assert_eq!(store.item(&w.log_id), Some(want.clone()));
 
@@ -3609,11 +3706,11 @@ fn device_record_without_a_raise_from_the_relay_stops() {
     let (mut w, a, _) = World::new();
     let mut ea = w.engine(&a);
     w.exchange(&mut ea);
-    let sk = snailfish_protocol::sig::SecretKey::from_seed(&w.keys[0].sign_seed);
+    let sk = snailfish_protocol::composite::SecretKey::from_bytes(&w.keys[0].sign_seed);
     let id = keys::device_id(&sk.public(), &keys::seal_public(&w.keys[0].seal_seed));
-    let t = "snailfish.device.v1";
+    let t = "snailfish.device.v2";
     let payload = snailfish_protocol::write::level(&ea.log_id, &id, &ea.base().unwrap(), MAX_LEVEL);
-    let sig = sk.sign_record(t, &payload);
+    let sig = Box::new(sk.sign_record(t, &payload).unwrap());
     let env = snailfish_protocol::envelope::write_json(t, &payload, &sig, "d_");
     let st = serve_next(&w, &mut ea, env);
     assert!(
@@ -3639,7 +3736,7 @@ fn recovery_record_of_a_retired_key_from_the_relay_stops() {
     let cur = crate::removal::RecoverySigner::new(&new, "").unwrap();
     let back = crate::removal::RecoverySigner::new(&old, "").unwrap();
     let back_keys = snailfish_protocol::records::Keys {
-        sign: back.sign.public(),
+        sign: Box::new(back.sign.public()),
         seal: Box::new(keys::seal_public(&back.seal_seed)),
     };
     let epochs = [1, ea.current_epoch().unwrap()];
@@ -3658,11 +3755,12 @@ fn recovery_record_of_a_retired_key_from_the_relay_stops() {
     };
     let proof = back
         .sign
-        .sign_raw(&snailfish_protocol::recovery::proof_message(
+        .sign(&snailfish_protocol::recovery::proof_message(
             &ea.log_id,
             &back_keys.sign,
             &back_keys.seal[..],
-        ));
+        ))
+        .unwrap();
     let payload = snailfish_protocol::write::recovery(
         &ea.log_id,
         &snailfish_protocol::records::Author::Recovery(cur.id),
@@ -3671,8 +3769,8 @@ fn recovery_record_of_a_retired_key_from_the_relay_stops() {
         &proof,
         &set,
     );
-    let t = "snailfish.recovery.v1";
-    let sig = cur.sign.sign_record(t, &payload);
+    let t = "snailfish.recovery.v2";
+    let sig = Box::new(cur.sign.sign_record(t, &payload).unwrap());
     let env = snailfish_protocol::envelope::write_json(t, &payload, &sig, "r_");
     let st = serve_next(&w, &mut ea, env);
     assert!(
@@ -3702,7 +3800,7 @@ fn removal_after_a_new_grant_needs_a_new_confirmation() {
     assert_eq!(tb.state(), EnrollState::Done);
     w.exchange(&mut ea);
     assert_eq!(ea.removal_to_confirm().unwrap(), Some(vec![b_id.clone()]));
-    assert_eq!(relay_types(&w, &ea).last().unwrap(), "snailfish.grant.v1");
+    assert_eq!(relay_types(&w, &ea).last().unwrap(), "snailfish.grant.v2");
     ea.remove_devices(std::slice::from_ref(&b_id)).unwrap();
     w.exchange(&mut ea);
     assert_eq!(ea.removal_to_confirm().unwrap(), None);
@@ -3732,7 +3830,7 @@ fn stale_removal_is_signed_again_with_a_new_key() {
     w.exchange(&mut ea);
     w.exchange(&mut eb);
     let c_id = keys::device_id(
-        &snailfish_protocol::sig::SecretKey::from_seed(&kc.sign_seed).public(),
+        &snailfish_protocol::composite::SecretKey::from_bytes(&kc.sign_seed).public(),
         &keys::seal_public(&kc.seal_seed),
     );
     ea.remove_devices(&[encode_id("d_", &c_id)]).unwrap();
@@ -3768,7 +3866,7 @@ fn stale_removal_is_signed_again_with_a_new_key() {
     let records: Vec<String> = fetch_all(&w)
         .into_iter()
         .map(|(_, json)| json)
-        .filter(|json| json.contains("snailfish.epoch.v1"))
+        .filter(|json| json.contains("snailfish.epoch.v2"))
         .collect();
     assert_eq!(records.len(), 1, "one epoch record of A");
     assert!(!String::from_utf8_lossy(&first).contains(&records[0]));
@@ -3838,7 +3936,7 @@ fn recovery_key_replacement_rotates_the_key() {
     let types = relay_types(&w, &ea);
     assert_eq!(
         types[types.len() - 2..],
-        ["snailfish.recovery.v1", "snailfish.epoch.v1"]
+        ["snailfish.recovery.v2", "snailfish.epoch.v2"]
     );
     assert!(!ea.removal_pending().unwrap() && !ea.recovery_key_needed().unwrap());
     // The old key is retired: it cannot replace the key again.
@@ -4096,7 +4194,7 @@ fn removal_after_another_removal_needs_a_new_confirmation() {
     w.exchange(&mut en);
     w.exchange(&mut ea);
     assert_eq!(ea.removal_to_confirm().unwrap(), Some(vec![b_id]));
-    assert_eq!(relay_types(&w, &ea).last().unwrap(), "snailfish.epoch.v1");
+    assert_eq!(relay_types(&w, &ea).last().unwrap(), "snailfish.epoch.v2");
     assert_eq!(ea.current_epoch().unwrap(), 2, "only the record of N");
 }
 
@@ -4176,7 +4274,7 @@ fn removed_device_stores_its_removal_and_stops() {
         "INSERT INTO devices (device_id, sign_key, position) VALUES (?1, ?2, 3)",
         rusqlite::params![
             &id[..],
-            &snailfish_protocol::sig::SecretKey::from_seed(&w.keys[1].sign_seed).public()[..]
+            &snailfish_protocol::composite::SecretKey::from_bytes(&w.keys[1].sign_seed).public()[..]
         ],
     )
     .unwrap();
@@ -4245,7 +4343,7 @@ fn stale_recovery_record_lets_the_user_replace_the_key_again() {
     let types = relay_types(&w, &ea);
     assert_eq!(
         types[types.len() - 2..],
-        ["snailfish.recovery.v1", "snailfish.epoch.v1"]
+        ["snailfish.recovery.v2", "snailfish.epoch.v2"]
     );
 }
 

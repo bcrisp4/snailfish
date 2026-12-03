@@ -214,7 +214,7 @@ mod proofs {
         round_trip::<3>("");
     }
 
-    // A harness with the 19-byte type "snailfish.change.v1" did not finish in
+    // A harness with the 19-byte type "snailfish.change.v2" did not finish in
     // 60 minutes, because of the UTF-8 validation in `decode`. The proptest
     // round trip and the fuzz target cover real record types.
 

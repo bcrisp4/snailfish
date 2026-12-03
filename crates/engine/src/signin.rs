@@ -14,12 +14,12 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use snailfish_protocol::composite::SecretKey;
 use snailfish_protocol::encoding::encode_id;
 use snailfish_protocol::keys;
 use snailfish_protocol::records::Keys;
 use snailfish_protocol::request::{self, Params, Target};
 use snailfish_protocol::setup::{self, Authorize, TokenKind, TokenRequest};
-use snailfish_protocol::sig::SecretKey;
 
 use crate::sync::authority;
 use crate::{DeviceKeys, EngineError, Header, Request};
@@ -130,7 +130,7 @@ impl SignIn {
         keys: &DeviceKeys,
         now: u64,
     ) -> Result<Request, EngineError> {
-        let sk = SecretKey::from_seed(&keys.sign_seed);
+        let sk = SecretKey::from_bytes(&keys.sign_seed);
         self.signed_token_request(redirect, &sk, &keys::seal_public(&keys.seal_seed), now)
     }
 
@@ -154,7 +154,7 @@ impl SignIn {
             return Err(bad("the redirect holds another state"));
         }
         let device = Keys {
-            sign: sk.public(),
+            sign: Box::new(sk.public()),
             seal: seal.clone(),
         };
         let body = setup::token_request_body(&TokenRequest {
@@ -192,7 +192,7 @@ impl SignIn {
                 value: "application/json".into(),
             },
         ];
-        for (name, value) in request::sign(sk, &t, &body, &p).pairs() {
+        for (name, value) in request::sign(sk, &t, &body, &p)?.pairs() {
             headers.push(Header {
                 name: name.into(),
                 value: value.into(),

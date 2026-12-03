@@ -386,7 +386,10 @@ func buildSetup(h *httpJ, b *logBuilder, w *world) error {
 	gen := h.Space.Genesis
 	putBody := func(genesis, setup string) string { return `{"genesis":` + genesis + `,"setup":"` + setup + `"}` }
 	gf := splitFields(string(b.payload[1]))
-	otherGen, _, _ := signEnv(w.R1, "snailfish.genesis.v1", gf.set("device", deviceRaw(w.A, "Laptop 2", 2)).render())
+	otherGen, _, _ := signEnv(w.R1, "snailfish.genesis.v2", gf.set("device", deviceRaw(w.A, "Laptop 2", 2)).render())
+	genLevel1, _, _ := signEnv(w.R1, "snailfish.genesis.v2", gf.set("level", "1").render())
+	genLevel3, _, _ := signEnv(w.R1, "snailfish.genesis.v2", gf.set("level", "3").render())
+	genDevLevel1, _, _ := signEnv(w.R1, "snailfish.genesis.v2", gf.set("device", deviceRaw(w.A, "Laptop", 1)).render())
 	spacePath := "/v1/t/" + h.Tenant + "/s/" + h.LogID
 	otherLogPath := "/v1/t/" + h.Tenant + "/s/l_" + hx(testSeed("log", "other")[:16])
 	type pc struct {
@@ -407,7 +410,7 @@ func buildSetup(h *httpJ, b *logBuilder, w *world) error {
 		{"setup-code-prefix", A, spacePath, putBody(gen, "ac_"+tokA[3:]), "", "400 bad_request"},
 		{"setup-not-string", A, spacePath, `{"genesis":` + gen + `,"setup":1}`, "", "400 bad_request"},
 		{"extra-field", A, spacePath, `{"genesis":` + gen + `,"setup":"` + tokA + `","x":1}`, "", "400 bad_request"},
-		{"genesis-not-envelope", A, spacePath, putBody(`{"payloadType":"snailfish.genesis.v1","payload":"AA==","signatures":[]}`, tokA), "", "422 invalid_record"},
+		{"genesis-not-envelope", A, spacePath, putBody(`{"payloadType":"snailfish.genesis.v2","payload":"AA==","signatures":[]}`, tokA), "", "422 invalid_record"},
 		{"genesis-string", A, spacePath, `{"genesis":"x","setup":"` + tokA + `"}`, "", "422 invalid_record"},
 		{"duplicate-setup", A, spacePath, `{"genesis":` + gen + `,"setup":"` + tokA + `","setup":"` + tokA + `"}`, "", "400 bad_request"},
 		{"unknown-token", A, spacePath, putBody(gen, tokenText("setup", "unknown")), "", "403 bad_setup"},
@@ -416,6 +419,11 @@ func buildSetup(h *httpJ, b *logBuilder, w *world) error {
 		{"token-at-expiry", A, spacePath, putBody(gen, tokenText("setup", "A-expired")), "", "403 bad_setup"},
 		{"signer-not-genesis-device", w.B, spacePath, putBody(gen, tokenText("setup", "B")), "", "403 unknown_device"},
 		{"genesis-of-other-log", A, otherLogPath, putBody(gen, tokA), "", "422 invalid_record"},
+		// 10.5: level 2 is the only level that the relay knows.
+		{"genesis-level-1", A, spacePath, putBody(genLevel1, tokA), "", "422 invalid_record"},
+		{"genesis-level-3", A, spacePath, putBody(genLevel3, tokA), "", "422 invalid_record"},
+		// 10.5: the first device level is below the write level 2.
+		{"genesis-device-level-1", A, spacePath, putBody(genDevLevel1, tokA), "", "422 invalid_record"},
 	} {
 		pj := putJ{Name: c.name, Signer: c.signer.name, Path: c.path, Body: c.body, Exists: c.exists}
 		got := replayPut(h, pj, w, "")

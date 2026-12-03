@@ -57,22 +57,16 @@ exclude_re = [
   # and leaks nothing, so no test can tell it from the original.
   "impl std::fmt::Debug for TrustedEnrollment>::fmt",
   "impl std::fmt::Debug for NewEnrollment>::fmt",
-  # Equivalent mutants in M4: protocol level 1 is the only level, so the
-  # write level of each space and the level of each device are 1. A write
-  # level of 0 or 1 gives the same verdict for every M4 device. M7 adds
-  # levels, and its tests must cover this check.
-  "replace write_level -> u64 with 0",
-  "replace write_level -> u64 with 1",
-  "replace < with > in TrustedEnrollment::on_session",
-  # Equivalent mutants in M7 (D12, DESIGN.md C71): the engine has no
-  # synthetic level, so each device and each space it sees is at level 1,
-  # and no level record is valid. Reading the level and assuming 1 give the
-  # same result. The relay and protocol tests check the level rules with a
-  # synthetic level 2. Remove these entries with the first real level 2.
-  "engine/src/state.rs:.*: replace <impl SpaceView for DbSpace<'_>>::device_level -> Option<u64> with Some\\(1\\)",
-  "engine/src/state.rs:.*: replace <impl SpaceView for DbSpace<'_>>::write_level -> u64 with 1",
+  # Equivalent mutants (DESIGN.md C71): level 2 is the only level. Each
+  # genesis record has level 2, and the `space` table read falls back to
+  # MAX_LEVEL, which is 2. No level record is valid. Remove these entries
+  # with the first level above 2.
   "engine/src/state.rs:.*: delete match arm Body::Genesis\\{level, \\.\\.\\} in store_entry",
   "engine/src/state.rs:.*: delete match arm Body::Level\\{level\\} in store_entry",
+  # Equivalent mutant: the branch runs only if `levels` does not hold
+  # MAX_LEVEL, so no level equals MAX_LEVEL there, and `>` and `>=` give
+  # the same status (PROTOCOL.md 10.4).
+  "engine/src/sync.rs:.*: replace > with >= in Sync::info",
   # Only a storage fault inside the token exchange returns an error other
   # than `bad_setup`, and a test cannot make one portably. With `true`, that
   # fault commits the claimed nonce, which the refusal keeps anyway.

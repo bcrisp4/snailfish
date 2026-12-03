@@ -312,12 +312,12 @@ fn import_refusals_reach_the_app() {
 fn old_keys_open_only_the_old_state_file() {
     let (w, a, _b) = World::new();
     let store = MemStore::new();
-    crate::keystore::KeyStore::store(store.as_ref(), &w.log_id, &[7u8; 96]).unwrap();
+    crate::keystore::KeyStore::store(store.as_ref(), &w.log_id, &[7u8; 128]).unwrap();
     crate::keystore::keep_old_keys(store.as_ref(), &w.log_id).unwrap();
-    crate::keystore::KeyStore::store(store.as_ref(), &w.log_id, &[8u8; 96]).unwrap();
+    crate::keystore::KeyStore::store(store.as_ref(), &w.log_id, &[8u8; 128]).unwrap();
     assert_eq!(
         store.item(&format!("{}.old", w.log_id)),
-        Some(vec![7u8; 96])
+        Some(vec![7u8; 128])
     );
     let empty = w.root.join("empty");
     assert!(matches!(
@@ -350,7 +350,9 @@ fn import_chunks_are_full_and_fit_the_limits() {
     let token = [7u8; 32];
     let keys = new_device_keys().unwrap();
     let device = snailfish_protocol::records::Keys {
-        sign: snailfish_protocol::sig::SecretKey::from_seed(&keys.sign_seed).public(),
+        sign: Box::new(
+            snailfish_protocol::composite::SecretKey::from_bytes(&keys.sign_seed).public(),
+        ),
         seal: Box::new(snailfish_protocol::keys::seal_public(&keys.seal_seed)),
     };
     let entries: Vec<(u64, OutEntry)> = (1..=40u64)
@@ -359,7 +361,7 @@ fn import_chunks_are_full_and_fit_the_limits() {
             (
                 p,
                 OutEntry::Stub(Stub {
-                    payload_type: "snailfish.change.v1".into(),
+                    payload_type: "snailfish.change.v2".into(),
                     change_id: Some(cid),
                     hash: [1; 32],
                 }),

@@ -104,6 +104,40 @@ final class DeliveryTests: XCTestCase {
         XCTAssertEqual(rows.first { $0.field == "title" }?.value, .string("milk"))
     }
 
+    /// docs/designs/pq-signatures.md "Rollout", [FRK-6]: at startup the app
+    /// deletes the sync state of release 0.2 (a schema 7 engine state file
+    /// and a 96-byte key item), keeps its tasks and shows that sync is off.
+    /// Without this, the app would fail at each start with an engine error
+    /// and the user could not turn on sync again.
+    func testRelease02SyncStateIsDeletedAndTasksStay() async throws {
+        let logID = "l_00112233445566778899aabbccddeeff"
+        let keys = MemKeyStore()
+        try keys.store(account: logID, secret: Data(repeating: 7, count: 96))
+        do {
+            let store = TaskStore(db: try AppDatabase(path: dir.appendingPathComponent("app.sqlite3").path), deviceID: "d")
+            try store.edit(task: "t1", field: "title", value: .string("milk"), changeID: nil)
+        }
+        let space = SpaceRef(
+            relayUrl: "https://sync.example.net", tenant: "t_00112233445566778899aabbccddeeff",
+            logId: logID, appId: appID)
+        try JSONEncoder().encode(SpaceFile(space)).write(to: dir.appendingPathComponent("space.json"))
+        let engineDir = dir.appendingPathComponent("engine", isDirectory: true)
+        try FileManager.default.createDirectory(at: engineDir, withIntermediateDirectories: true)
+        _ = try AppDatabase(path: engineDir.appendingPathComponent("engine.sqlite3").path)
+            .query("PRAGMA user_version = 7")
+
+        let device = try SyncDevice(root: dir, keyStore: keys, deleteKeys: { try keys.delete(account: $0) })
+        let syncOn = await device.syncOn
+        XCTAssertFalse(syncOn)
+        let status = try await device.statusText()
+        XCTAssertTrue(status.contains("release 0.2"), status)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("space.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: engineDir.appendingPathComponent("engine.sqlite3").path))
+        XCTAssertNil(try keys.load(account: logID))
+        let tasks = try await device.store.tasks()
+        XCTAssertEqual(tasks.count, 1)
+    }
+
     /// S1: the recovery key check accepts the reader forms of PROTOCOL.md
     /// section 9 and refuses a different key.
     func testRecoveryKeyCheck() throws {

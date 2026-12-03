@@ -8,7 +8,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,7 +28,7 @@ type exportJ struct {
 }
 
 // exportEntries is the number of protocol.json log entries in a valid file:
-// genesis, grant, change, snapshot, accept. All are level 1 records.
+// genesis, grant, change, snapshot, accept. All are level 2 records.
 const exportEntries = 5
 
 func exportHeader(logID, app string, pos int, digest []byte) string {
@@ -184,7 +183,7 @@ func readExport(file string) (formErr, logErr error) {
 		return nil, errors.New("position 1 is a stub")
 	}
 	g, err := parseEnvelope(items[0].env)
-	if err != nil || g.ptype != "snailfish.genesis.v1" {
+	if err != nil || g.ptype != "snailfish.genesis.v2" {
 		return nil, errors.New("position 1 is not a genesis envelope")
 	}
 	gv, err := parseStrict(g.payload)
@@ -195,7 +194,7 @@ func readExport(file string) (formErr, logErr error) {
 	rec, _ := gm["recovery"].(map[string]any)
 	signB64, _ := rec["sign"].(string)
 	signPk, err := decodeB64(signB64)
-	if err != nil || len(signPk) != 32 || !ed25519.Verify(signPk, pae(g.ptype, g.payload), g.sig) {
+	if err != nil || !verifySig(signPk, pae(g.ptype, g.payload), g.sig) {
 		return nil, errors.New("genesis signature")
 	}
 	if gm["log"] != "l_"+hex.EncodeToString(logID) || gm["app"] != app {
@@ -210,7 +209,7 @@ func readExport(file string) (formErr, logErr error) {
 				return nil, err
 			}
 			var cid []byte
-			if e.ptype == "snailfish.change.v1" {
+			if e.ptype == "snailfish.change.v2" {
 				pv, err := parseStrict(e.payload)
 				if err != nil {
 					return nil, err

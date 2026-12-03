@@ -75,7 +75,10 @@ fn lost_entries_pass_and_activate_their_grant() {
     let Staged::Full(grant) = &chain.accepted[0] else {
         panic!("the grant is a full record")
     };
-    assert_eq!(grant.new_device.map(|d| d.0), Some(device_id(&v, "B")));
+    assert_eq!(
+        grant.new_device.as_ref().map(|d| d.0),
+        Some(device_id(&v, "B"))
+    );
     assert_eq!(s.head(), 1);
 }
 
@@ -96,7 +99,7 @@ fn first_failure_stops_the_check() {
 
     // [LOG-11]: a stub of a type that compaction never makes fails at once.
     let grant_stub = Stub {
-        payload_type: "snailfish.grant.v1".into(),
+        payload_type: "snailfish.grant.v2".into(),
         change_id: None,
         hash: [7; 32],
     };
@@ -150,7 +153,7 @@ impl SpaceView for Shifted {
     fn digest_at(&self, p: u64) -> Option<[u8; 32]> {
         self.0.digest_at(p)
     }
-    fn device_key(&self, id: &[u8; 32]) -> Option<[u8; 32]> {
+    fn device_key(&self, id: &[u8; 32]) -> Option<Box<snailfish_protocol::composite::PkBytes>> {
         self.0.device_key(id)
     }
     fn active_devices(&self) -> Vec<[u8; 32]> {
@@ -162,7 +165,7 @@ impl SpaceView for Shifted {
     fn device_level(&self, id: &[u8; 32]) -> Option<u64> {
         self.0.device_level(id)
     }
-    fn recovery_key(&self, id: &[u8; 32]) -> Option<[u8; 32]> {
+    fn recovery_key(&self, id: &[u8; 32]) -> Option<Box<snailfish_protocol::composite::PkBytes>> {
         self.0.recovery_key(id)
     }
     fn recovery_known(&self, id: &[u8; 32]) -> bool {
@@ -228,7 +231,7 @@ fn stub_form_depends_on_its_type() {
         change_id: cid.map(Into::into),
         hash: [7; 32],
     };
-    let snap = stub("snailfish.snapshot.v1", None);
+    let snap = stub("snailfish.snapshot.v2", None);
     let ok = check_chain(&s, &[2, 3], &[Item::Envelope(&e2), Item::Stub(&snap)]);
     assert_eq!(ok.failure, None);
     assert!(matches!(ok.accepted[1], Staged::Stub(_)));
@@ -240,7 +243,7 @@ fn stub_form_depends_on_its_type() {
         .unwrap();
     let snap4 = Stub {
         hash: rh4,
-        ..stub("snailfish.snapshot.v1", None)
+        ..stub("snailfish.snapshot.v2", None)
     };
     let (e3, e5) = (env(&v, 3), env(&v, 5));
     let accept = check_chain(
@@ -256,8 +259,8 @@ fn stub_form_depends_on_its_type() {
     assert_eq!(accept.failure, None);
     let cid = v["log"]["entries"][2]["change_id"].as_str().unwrap();
     for bad in [
-        stub("snailfish.change.v1", None),
-        stub("snailfish.snapshot.v1", Some(cid)),
+        stub("snailfish.change.v2", None),
+        stub("snailfish.snapshot.v2", Some(cid)),
     ] {
         let got = check_chain(&s, &[2, 3], &[Item::Envelope(&e2), Item::Stub(&bad)]);
         assert!(

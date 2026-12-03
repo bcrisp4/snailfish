@@ -12,12 +12,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
+use snailfish_protocol::composite::SecretKey;
 use snailfish_protocol::encoding::{decode_id, encode_b64};
 use snailfish_protocol::envelope::Envelope;
 use snailfish_protocol::records::Keys;
 use snailfish_protocol::request::{self, Params, Target};
 use snailfish_protocol::setup;
-use snailfish_protocol::sig::SecretKey;
 use snailfish_protocol::wire::{self, AppendResult, Head, Limits};
 use snailfish_relay::core::{Config, Relay, Request, Response};
 use tempfile::TempDir;
@@ -158,10 +158,10 @@ impl Fx {
             .flat_map(|l| self.h[*l].as_array().unwrap())
             .find(|d| d["name"] == name)
             .unwrap();
-        let seed: [u8; 32] = hex::decode(s(&d["sign_seed"])).unwrap().try_into().unwrap();
+        let seed: [u8; 64] = hex::decode(s(&d["sign_seed"])).unwrap().try_into().unwrap();
         let text = s(&d["id"]);
         (
-            SecretKey::from_seed(&seed),
+            SecretKey::from_bytes(&seed),
             decode_id::<32>(&text[2..], "").unwrap(),
             text.to_owned(),
         )
@@ -220,7 +220,7 @@ impl Fx {
             keyid: id,
             recovery: self.key(signer).2.starts_with("r_"),
         };
-        let h = request::sign(&sk, &t, body, &p);
+        let h = request::sign(&sk, &t, body, &p).unwrap();
         Request {
             method: method.to_owned(),
             path: path.to_owned(),
@@ -369,8 +369,8 @@ impl Fx {
             hex::encode(change_id),
             encode_b64(&vec![fill; ct_len]),
         );
-        let t = "snailfish.change.v1";
-        let sig = sk.sign_record(t, payload.as_bytes());
+        let t = "snailfish.change.v2";
+        let sig = Box::new(sk.sign_record(t, payload.as_bytes()).unwrap());
         Envelope {
             payload_type: t.to_owned(),
             payload: payload.into_bytes(),
@@ -382,7 +382,7 @@ impl Fx {
     /// A signed record of `signer` with the payload `payload`.
     pub fn sign(&self, signer: &str, payload_type: &str, payload: Vec<u8>) -> String {
         let (sk, _, idtext) = self.key(signer);
-        let sig = sk.sign_record(payload_type, &payload);
+        let sig = Box::new(sk.sign_record(payload_type, &payload).unwrap());
         Envelope {
             payload_type: payload_type.to_owned(),
             payload,
@@ -427,7 +427,7 @@ impl Fx {
             },
             &[7; 48],
         );
-        self.sign(signer, "snailfish.snapshot.v1", payload)
+        self.sign(signer, "snailfish.snapshot.v2", payload)
     }
 
     /// An accept record by `signer` on the relay head for the snapshot at
@@ -459,7 +459,7 @@ impl Fx {
                 digest: applied.1,
             },
         );
-        self.sign(signer, "snailfish.accept.v1", payload)
+        self.sign(signer, "snailfish.accept.v2", payload)
     }
 
     /// The path of the `tenant.db` file of a handle.
@@ -628,7 +628,7 @@ impl Fx {
         c.execute(
             "UPDATE usage SET bytes = (SELECT COALESCE(SUM(length(CAST(envelope AS BLOB))), 0)
              FROM entries WHERE payload_type IN
-               ('snailfish.change.v1', 'snailfish.snapshot.v1', 'snailfish.accept.v1'))",
+               ('snailfish.change.v2', 'snailfish.snapshot.v2', 'snailfish.accept.v2'))",
             [],
         )
         .unwrap();

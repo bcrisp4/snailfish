@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/ed25519"
 	"fmt"
 	"strings"
 )
@@ -191,8 +190,10 @@ type enrollCaseJ struct {
 	Steps []enrollStepJ `json:"steps"`
 }
 
+// httpLimits are small, so a too large case stays small. max_request_bytes
+// holds the largest request body of the file, the append case mixed-results.
 func httpLimits() limitsJ {
-	return limitsJ{MaxRequestBytes: 16384, MaxChangeBytes: 512, MaxSnapshotBytes: 4096, MaxAppendEnvelopes: 8, MaxFetchEntries: 500}
+	return limitsJ{MaxRequestBytes: 40960, MaxChangeBytes: 512, MaxSnapshotBytes: 4096, MaxAppendEnvelopes: 8, MaxFetchEntries: 500}
 }
 
 func httpTenant() string { return "t_" + hx(testSeed("tenant", "handle")[:16]) }
@@ -234,7 +235,7 @@ func httpSealer(p *protocolJ) sealer {
 func digestHeader(body string) string { return "sha-256=:" + b64(sha([]byte(body))) + ":" }
 
 func paramsLine(created, expires int64, nonce, keyid string) string {
-	return fmt.Sprintf(`("@method" "@authority" "@path" "@query" "content-digest");created=%d;expires=%d;nonce="%s";keyid="%s";alg="ed25519";tag="snailfish.request.v1"`,
+	return fmt.Sprintf(`("@method" "@authority" "@path" "@query" "content-digest");created=%d;expires=%d;nonce="%s";keyid="%s";alg="mldsa65-ed25519";tag="snailfish.request.v2"`,
 		created, expires, nonce, keyid)
 }
 
@@ -255,7 +256,7 @@ func newSigned(name string, sg *party, method, authority, path, query, body stri
 	cd := digestHeader(body)
 	params := paramsLine(created, expires, nonce, sg.idText)
 	base := sigBase(method, authority, path, query, cd, params)
-	sig := ed25519.Sign(sg.signPriv, []byte(base))
+	sig := sg.sign([]byte(base))
 	return signedJ{
 		Name: name, Signer: sg.name, Method: method, Authority: authority, Path: path, Query: query, Body: body,
 		Created: created, Expires: expires, Nonce: nonce, ContentDigest: cd, SignatureParams: params, SignatureBase: base,
@@ -300,28 +301,28 @@ func buildHTTPLog(w *world, seal sealer) (*logBuilder, error) {
 	if err != nil {
 		return nil, err
 	}
-	b.add("genesis", "snailfish.genesis.v1", w.R1, obj(
+	b.add("genesis", "snailfish.genesis.v2", w.R1, obj(
 		"log", log, "author", q(w.R1.idText), "base", b.baseRaw(0),
-		"app", q(appName), "recovery", keysRaw(w.R1), "level", "1",
+		"app", q(appName), "recovery", keysRaw(w.R1), "level", "2",
 		"device", deviceRaw(w.A, "Laptop", 2), "epoch", "1",
 		"commitment", q(b64(commitment(w.logID, 1, w.appKeys[1]))), "keys", ks), nil)
 	ct, err := b.encrypt(2, changeAAD(w, 1, changeIDFor(2), w.A), `{"op":"rename","task":1,"title":"Buy milk"}`)
 	if err != nil {
 		return nil, err
 	}
-	b.add("change-A", "snailfish.change.v1", w.A, obj(
+	b.add("change-A", "snailfish.change.v2", w.A, obj(
 		"log", log, "author", q(w.A.idText), "base", b.baseRaw(1),
 		"epoch", "1", "change_id", q("c_"+hx(changeIDFor(2))), "ciphertext", q(b64(ct))), changeIDFor(2))
 	if ks, err = b.keySets(3, []int{1}, w.B); err != nil {
 		return nil, err
 	}
-	b.add("grant-B", "snailfish.grant.v1", w.A, obj(
+	b.add("grant-B", "snailfish.grant.v2", w.A, obj(
 		"log", log, "author", q(w.A.idText), "base", b.baseRaw(2),
-		"device", deviceRaw(w.B, "Phone", 1), "keys", ks), nil)
+		"device", deviceRaw(w.B, "Phone", 2), "keys", ks), nil)
 	if ct, err = b.encrypt(4, changeAAD(w, 1, changeIDFor(4), w.B), `{"op":"done","task":1}`); err != nil {
 		return nil, err
 	}
-	b.add("change-B", "snailfish.change.v1", w.B, obj(
+	b.add("change-B", "snailfish.change.v2", w.B, obj(
 		"log", log, "author", q(w.B.idText), "base", b.baseRaw(3),
 		"epoch", "1", "change_id", q("c_"+hx(changeIDFor(4))), "ciphertext", q(b64(ct))), changeIDFor(4))
 	return b, nil
@@ -329,7 +330,7 @@ func buildHTTPLog(w *world, seal sealer) (*logBuilder, error) {
 
 func signEnv(sg *party, ptype, payload string) (env string, sig, rh []byte) {
 	pl := []byte(payload)
-	sig = ed25519.Sign(sg.signPriv, pae(ptype, pl))
+	sig = sg.sign(pae(ptype, pl))
 	return envelopeJSON(ptype, pl, sig, sg.idText), sig, recordHash(ptype, pl, sig)
 }
 
@@ -392,7 +393,7 @@ func buildHTTP(w *world, seal sealer) (*httpJ, error) {
 		if err != nil {
 			return "", nil, nil, err
 		}
-		env, sig, rh := signEnv(au, "snailfish.change.v1", obj(
+		env, sig, rh := signEnv(au, "snailfish.change.v2", obj(
 			"log", q(lg), "author", q(au.idText), "base", baseRaw,
 			"epoch", fmt.Sprint(epoch), "change_id", q("c_"+hx(cid)), "ciphertext", q(b64(ct))))
 		return env, sig, rh, nil
@@ -409,7 +410,7 @@ func buildHTTP(w *world, seal sealer) (*httpJ, error) {
 		if e != nil && err == nil {
 			err = e
 		}
-		env, _, _ := signEnv(au, "snailfish.grant.v1", obj(
+		env, _, _ := signEnv(au, "snailfish.grant.v2", obj(
 			"log", q(logText), "author", q(au.idText), "base", baseRaw,
 			"device", deviceRaw(to, to.name, level), "keys", ks))
 		return env
@@ -424,7 +425,7 @@ func buildHTTP(w *world, seal sealer) (*httpJ, error) {
 	if e != nil {
 		return nil, e
 	}
-	d5 := digestN(b.digests[4], 5, entryHash("snailfish.change.v1", changeIDFor(21), rh21))
+	d5 := digestN(b.digests[4], 5, entryHash("snailfish.change.v2", changeIDFor(21), rh21))
 	badSigEnv := func() string {
 		env, sig, _, _ := mkChange(w.A, 30, base4, 1, logText, `{"op":"add","task":4}`)
 		bad := append([]byte{}, sig...)
@@ -432,15 +433,22 @@ func buildHTTP(w *world, seal sealer) (*httpJ, error) {
 		pe, _ := parseEnvelope(env)
 		return envelopeJSON(pe.ptype, pe.payload, bad, w.A.idText)
 	}()
-	level2, _, _ := signEnv(w.A, "snailfish.level.v1", obj(
-		"log", q(logText), "author", q(w.A.idText), "base", base4, "level", "2"))
+	level3, _, _ := signEnv(w.A, "snailfish.level.v2", obj(
+		"log", q(logText), "author", q(w.A.idText), "base", base4, "level", "3"))
+	// A change of release 0.2: a v1 type is unknown (6.2, 6.4), so it breaks
+	// section 6.
+	v1Change := func() string {
+		pe, _ := parseEnvelope(newB)
+		env, _, _ := signEnv(w.B, "snailfish.change.v1", string(pe.payload))
+		return env
+	}()
 	// A rotation by the current recovery ID, with no removed device (13.3).
 	epochKeys, err := b.keySets(101, []int{2}, w.A, w.B, w.R1)
 	if err != nil {
 		return nil, err
 	}
 	stay := sortParties([]*party{w.A, w.B})
-	recEpoch, _, _ := signEnv(w.R1, "snailfish.epoch.v1", obj(
+	recEpoch, _, _ := signEnv(w.R1, "snailfish.epoch.v2", obj(
 		"log", q(logText), "author", q(w.R1.idText), "base", base4,
 		"epoch", "2", "removed", "[]", "stay", list(q(stay[0].idText), q(stay[1].idText)),
 		"commitment", q(b64(commitment(w.logID, 2, w.appKeys[2]))), "keys", epochKeys))
@@ -456,13 +464,14 @@ func buildHTTP(w *world, seal sealer) (*httpJ, error) {
 		{"base-after-new-position", w.A, []string{mustChange(w.A, 22, posRaw(9, zeros), 1, logText, `{"op":"x"}`)}, []string{"refused:bad_base"}, 0, nil},
 		{"author-not-request-signer", w.A, []string{mustChange(w.C, 23, base4, 1, logText, `{"op":"x"}`)}, []string{"refused:not_author"}, 0, nil},
 		{"other-log-id", w.A, []string{mustChange(w.A, 24, base4, 1, otherLog, `{"op":"x"}`)}, []string{"refused:invalid_record"}, 0, nil},
-		{"unsupported-type", w.A, []string{level2}, []string{"refused:unsupported"}, 0, nil},
+		{"unsupported-type", w.A, []string{level3}, []string{"refused:unsupported"}, 0, nil},
+		{"v1-type", w.B, []string{v1Change}, []string{"refused:invalid_record"}, 0, nil},
 		{"wrong-epoch", w.A, []string{mustChange(w.A, 25, base4, 2, logText, `{"op":"x"}`)}, []string{"refused:wrong_epoch"}, 0, nil},
 		{"too-large-change", w.A, []string{mustChange(w.A, 26, base4, 1, logText, `{"pad":"`+strings.Repeat("x", 600)+`"}`)}, []string{"refused:too_large"}, 0, nil},
-		{"grant-of-active-device", w.A, []string{grant(w.A, w.B, 1, 3, base4)}, []string{"refused:invalid_record"}, 0, nil},
+		{"grant-of-active-device", w.A, []string{grant(w.A, w.B, 2, 3, base4)}, []string{"refused:invalid_record"}, 0, nil},
 		{"grant-of-new-device", w.A, []string{grant(w.A, w.C, 2, 100, base4)}, []string{"stored:5"}, 0, nil},
 		{"bad-record-signature", w.A, []string{badSigEnv}, []string{"refused:invalid_record"}, 0, nil},
-		{"malformed-envelope", w.A, []string{`{"payloadType":"snailfish.change.v1","payload":"AA==","signatures":[]}`}, []string{"refused:invalid_record"}, 0, nil},
+		{"malformed-envelope", w.A, []string{`{"payloadType":"snailfish.change.v2","payload":"AA==","signatures":[]}`}, []string{"refused:invalid_record"}, 0, nil},
 		// [LOG-7]: the last security record is the grant to B at position 3.
 		{"grant-stale-base", w.A, []string{grant(w.A, w.C, 2, 100, b.baseRaw(2))}, []string{"refused:stale_base"}, 0, nil},
 		{"grant-base-before-change", w.A, []string{grant(w.A, w.C, 2, 100, b.baseRaw(3))}, []string{"stored:5"}, 0, nil},
@@ -470,7 +479,7 @@ func buildHTTP(w *world, seal sealer) (*httpJ, error) {
 			newA21, e2,
 			mustChange(w.A, 2, base4, 1, logText, `{"op":"rename","task":1,"title":"Other"}`),
 			mustChange(w.A, 22, posRaw(3, b.digests[2]), 1, logText, `{"op":"x"}`),
-			grant(w.A, w.B, 1, 3, base4),
+			grant(w.A, w.B, 2, 3, base4),
 			mustChange(w.A, 27, posRaw(5, d5), 1, logText, `{"op":"after-stored"}`),
 		}, []string{"stored:5", "known:2", "conflict:2", "refused:bad_base", "refused:invalid_record", "stored:6"}, 0, nil},
 		// 10.6 steps 6 to 8 and 11: the current recovery ID can author a grant.
@@ -676,7 +685,7 @@ func buildHTTP(w *world, seal sealer) (*httpJ, error) {
 	}
 	// resign signs a custom parameter line and swaps it into a base case.
 	resign := func(s signedJ, sg *party, params string) [][2]string {
-		sig := ed25519.Sign(sg.signPriv, []byte(sigBase(s.Method, s.Authority, s.Path, s.Query, s.ContentDigest, params)))
+		sig := sg.sign([]byte(sigBase(s.Method, s.Authority, s.Path, s.Query, s.ContentDigest, params)))
 		return withHdr(withHdr(s.Headers, "signature-input", "sf="+params), "signature", sigHdr(sig))
 	}
 	sub := func(name, from, to string) (signedJ, [][2]string) {
@@ -696,18 +705,24 @@ func buildHTTP(w *world, seal sealer) (*httpJ, error) {
 		s = mk("wrong-label")
 		add(s, withHdr(withHdr(s.Headers, "signature-input", "sig="+s.SignatureParams), "signature", "sig="+s.Headers[2][1][3:]), "bad_signature")
 		s = mk("params-other-order")
-		other := fmt.Sprintf(`("@method" "@authority" "@path" "@query" "content-digest");expires=%d;created=%d;nonce="%s";keyid="%s";alg="ed25519";tag="snailfish.request.v1"`,
+		other := fmt.Sprintf(`("@method" "@authority" "@path" "@query" "content-digest");expires=%d;created=%d;nonce="%s";keyid="%s";alg="mldsa65-ed25519";tag="snailfish.request.v2"`,
 			s.Expires, s.Created, s.Nonce, w.A.idText)
 		add(s, resign(s, w.A, other), "bad_signature")
 		s = mk("extra-component")
 		ext := strings.Replace(s.SignatureParams, `"content-digest")`, `"content-digest" "@scheme")`, 1)
 		lines := strings.Split(s.SignatureBase, "\n")
 		lines = append(lines[:5], `"@scheme": https`, `"@signature-params": `+ext)
-		sig := ed25519.Sign(w.A.signPriv, []byte(strings.Join(lines, "\n")))
+		sig := w.A.sign([]byte(strings.Join(lines, "\n")))
 		add(s, withHdr(withHdr(s.Headers, "signature-input", "sf="+ext), "signature", sigHdr(sig)), "bad_signature")
-		s, hd := sub("wrong-tag", `tag="snailfish.request.v1"`, `tag="snailfish.other.v1"`)
+		s, hd := sub("wrong-tag", `tag="snailfish.request.v2"`, `tag="snailfish.other.v2"`)
 		add(s, hd, "bad_signature")
-		s, hd = sub("wrong-alg", `alg="ed25519"`, `alg="ecdsa-p256-sha256"`)
+		s, hd = sub("wrong-alg", `alg="mldsa65-ed25519"`, `alg="ecdsa-p256-sha256"`)
+		add(s, hd, "bad_signature")
+		// The parameters of release 0.2 (8.4). The composite signature
+		// covers each line, so only the form of 8.2 fails.
+		s, hd = sub("alg-ed25519-release-0.2", `alg="mldsa65-ed25519"`, `alg="ed25519"`)
+		add(s, hd, "bad_signature")
+		s, hd = sub("tag-request-v1-release-0.2", `tag="snailfish.request.v2"`, `tag="snailfish.request.v1"`)
 		add(s, hd, "bad_signature")
 		s = newSigned("expires-after-created-plus-300", w.A, "GET", httpAuthority, entriesPath, "after=0&limit=2", "", now, now+301, nonceFor("expires-301"))
 		add(s, s.Headers, "bad_signature")
@@ -735,7 +750,7 @@ func buildHTTP(w *world, seal sealer) (*httpJ, error) {
 		cd := []byte(s.ContentDigest)
 		i := len(cd) - len("=:") - 1
 		cd[i] = alpha[strings.IndexByte(alpha, cd[i])^1]
-		sig = ed25519.Sign(w.A.signPriv, []byte(sigBase(s.Method, s.Authority, s.Path, s.Query, string(cd), s.SignatureParams)))
+		sig = w.A.sign([]byte(sigBase(s.Method, s.Authority, s.Path, s.Query, string(cd), s.SignatureParams)))
 		add(s, withHdr(withHdr(s.Headers, "content-digest", string(cd)), "signature", sigHdr(sig)), "bad_signature")
 		// PROTOCOL.md 10: the sync routes take no cookie.
 		s = mk("cookie-header")
@@ -805,9 +820,9 @@ func buildRepair(h *httpJ, b *logBuilder, w *world, envs []string, keys map[stri
 	finish := func(n int, dg []byte) string { return `{"session":"{{session}}","tip":` + posRaw(n, dg) + `}` }
 	badSig := append([]byte{}, b.sigs[3]...)
 	badSig[0] ^= 1
-	badGrant := envelopeJSON("snailfish.grant.v1", b.payload[3], badSig, A.idText)
-	stubChange := fmt.Sprintf(`{"position":2,"stub":{"type":"snailfish.change.v1","change_id":"c_%s","hash":"%s"}}`, hx(changeIDFor(2)), b64(b.rhs[2]))
-	stubGrant := fmt.Sprintf(`{"position":3,"stub":{"type":"snailfish.grant.v1","hash":"%s"}}`, b64(b.rhs[3]))
+	badGrant := envelopeJSON("snailfish.grant.v2", b.payload[3], badSig, A.idText)
+	stubChange := fmt.Sprintf(`{"position":2,"stub":{"type":"snailfish.change.v2","change_id":"c_%s","hash":"%s"}}`, hx(changeIDFor(2)), b64(b.rhs[2]))
+	stubGrant := fmt.Sprintf(`{"position":3,"stub":{"type":"snailfish.grant.v2","hash":"%s"}}`, b64(b.rhs[3]))
 	const fixedSession = "00112233445566778899aabbccddeeff"
 	// padded fills a body with trailing JSON white space up to n bytes.
 	padded := func(body string, n int) string { return body + strings.Repeat(" ", n-len(body)) }
@@ -978,9 +993,9 @@ func buildEnrollHTTP(h *httpJ, b *logBuilder, w *world, envs []string, keys map[
 	trustedHello := `{"hello":{"keys":` + keysRaw(A) + `,"commitment":"` + b64(unhex(tr.Commitment)) + `"}}`
 	nonce := func(x []byte) string { return `{"nonce":"` + b64(x) + `"}` }
 	newNonce, trustedNonce := nonce(unhex(tr.NNonce)), nonce(unhex(tr.TNonce))
-	confirmEnv, _, _ := signEnv(C, "snailfish.confirm.v1", confirmOf(tr))
+	confirmEnv, _, _ := signEnv(C, "snailfish.confirm.v2", confirmOf(tr))
 	confirm := `{"confirm":` + confirmEnv + `}`
-	cpEnv, _, _ := signEnv(A, "snailfish.checkpoint.v1", obj(
+	cpEnv, _, _ := signEnv(A, "snailfish.checkpoint.v2", obj(
 		"log", q(h.LogID), "author", q(A.idText), "position", "4", "digest", q(b64(b.digests[4]))))
 	doneFor := func(tenant string) string {
 		return `{"done":{"tenant":"` + tenant + `","checkpoint":` + cpEnv + `}}`
@@ -1174,7 +1189,7 @@ func buildEnrollHTTP(h *httpJ, b *logBuilder, w *world, envs []string, keys map[
 			nw(now+3, `{"cancel":false}`, "400 bad_request"),
 			nw(now+4, nonce(unhex(tr.NNonce)[:31]), "400 bad_request"),
 			nw(now+5, `{"hello":{"device":`+strings.Replace(tr.NewDevice, C.idText, A.idText, 1)+`}}`, "400 bad_request"),
-			nw(now+6, `{"confirm":{"payloadType":"snailfish.confirm.v1"}}`, "400 bad_request"),
+			nw(now+6, `{"confirm":{"payloadType":"snailfish.confirm.v2"}}`, "400 bad_request"),
 			nw(now+7, malformed, "400 bad_request"),
 			nr(now+8, "200 open n: t:"),
 		}},

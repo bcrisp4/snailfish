@@ -34,7 +34,7 @@ fn bad_import(why: &str) -> ApiError {
 struct ImportSession {
     session: [u8; 16],
     device: Hash32,
-    key: [u8; 32],
+    key: Box<snailfish_protocol::composite::PkBytes>,
     file_name: String,
     last: u64,
 }
@@ -387,7 +387,7 @@ impl Relay {
             let tc = store::open(&tenant.db(), Kind::Tenant, false)?;
             user::is_blocked(&tc, &encode_id("d_", &device))?
         };
-        let one = BTreeMap::from([(device, body.device.sign)]);
+        let one = BTreeMap::from([(device, body.device.sign.clone())]);
         let none = BTreeSet::new();
         let signers = Signers {
             keys: &one,
@@ -601,10 +601,10 @@ impl Relay {
         active.extend(load_staged_devices(&tx)?);
         let state = security_state(&tx, true)?;
         let removed: BTreeSet<Hash32> = state.removed.iter().copied().collect();
-        let keys: BTreeMap<Hash32, [u8; 32]> = active
+        let keys: BTreeMap<Hash32, Box<snailfish_protocol::composite::PkBytes>> = active
             .get(&x.device)
             .filter(|_| !removed.contains(&x.device))
-            .map(|k| BTreeMap::from([(x.device, *k)]))
+            .map(|k| BTreeMap::from([(x.device, k.clone())]))
             .unwrap_or_default();
         let signers = Signers {
             keys: &keys,

@@ -5,6 +5,7 @@
 //! position. A verifier must check the signature before it acts on the result
 //! ([WIR-2]).
 
+use crate::composite::{self, PK_LEN, PkBytes, SIG_LEN, SigBytes};
 use crate::encoding::{Hash32, decode_b64_strict, decode_id};
 use crate::keys::{NONCE_LEN, SEAL_PK_LEN, TAG_LEN, device_id, recovery_id, sealed_len};
 use crate::strict::{self, Fields, MAX_INT, StrictError, Value};
@@ -21,8 +22,8 @@ pub struct Position {
 /// The two public keys of a device or a recovery key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keys {
-    /// The Ed25519 public key.
-    pub sign: [u8; 32],
+    /// The composite public key (`PROTOCOL.md` 7.4). Boxed, as `seal`.
+    pub sign: Box<PkBytes>,
     /// The X-Wing public key. Boxed, so that [`Body`] stays small.
     pub seal: Box<[u8; SEAL_PK_LEN]>,
 }
@@ -96,7 +97,7 @@ pub enum Body {
     },
     Recovery {
         recovery: Keys,
-        proof: [u8; 64],
+        proof: Box<SigBytes>,
         keys: Vec<KeySet>,
     },
     Device {
@@ -187,9 +188,9 @@ pub enum Statement {
 
 /// The statement types of `PROTOCOL.md` 6.3.
 pub const STATEMENT_TYPES: [&str; 3] = [
-    "snailfish.checkpoint.v1",
-    "snailfish.delete.v1",
-    "snailfish.confirm.v1",
+    "snailfish.checkpoint.v2",
+    "snailfish.delete.v2",
+    "snailfish.confirm.v2",
 ];
 
 /// The class of a payload type (`PROTOCOL.md` 6.4).
@@ -209,27 +210,27 @@ pub enum TypeClass {
 
 /// The record types of protocol level 1.
 pub const RECORD_TYPES: [&str; 9] = [
-    "snailfish.genesis.v1",
-    "snailfish.grant.v1",
-    "snailfish.epoch.v1",
-    "snailfish.recovery.v1",
-    "snailfish.device.v1",
-    "snailfish.level.v1",
-    "snailfish.change.v1",
-    "snailfish.snapshot.v1",
-    "snailfish.accept.v1",
+    "snailfish.genesis.v2",
+    "snailfish.grant.v2",
+    "snailfish.epoch.v2",
+    "snailfish.recovery.v2",
+    "snailfish.device.v2",
+    "snailfish.level.v2",
+    "snailfish.change.v2",
+    "snailfish.snapshot.v2",
+    "snailfish.accept.v2",
 ];
 
 /// The security record types of [`RECORD_TYPES`] (`PROTOCOL.md` 10.2,
 /// [VER-5]). A store selects them by this list, so its index on the payload
 /// type serves the query.
 pub const SECURITY_TYPES: [&str; 6] = [
-    "snailfish.genesis.v1",
-    "snailfish.grant.v1",
-    "snailfish.epoch.v1",
-    "snailfish.recovery.v1",
-    "snailfish.device.v1",
-    "snailfish.level.v1",
+    "snailfish.genesis.v2",
+    "snailfish.grant.v2",
+    "snailfish.epoch.v2",
+    "snailfish.recovery.v2",
+    "snailfish.device.v2",
+    "snailfish.level.v2",
 ];
 
 /// An SQL condition on a `payload_type` column: the row is a security
@@ -279,7 +280,7 @@ fn bad(msg: impl Into<String>) -> ParseError {
 pub fn parse_payload(payload_type: &str, payload: &[u8]) -> Result<Record, ParseError> {
     let map = strict::parse_object(payload)?;
     let extra: &[&str] = match payload_type {
-        "snailfish.genesis.v1" => &[
+        "snailfish.genesis.v2" => &[
             "app",
             "recovery",
             "level",
@@ -288,13 +289,13 @@ pub fn parse_payload(payload_type: &str, payload: &[u8]) -> Result<Record, Parse
             "commitment",
             "keys",
         ],
-        "snailfish.grant.v1" => &["device", "keys"],
-        "snailfish.epoch.v1" => &["epoch", "removed", "stay", "commitment", "keys"],
-        "snailfish.recovery.v1" => &["recovery", "proof", "keys"],
-        "snailfish.device.v1" | "snailfish.level.v1" => &["level"],
-        "snailfish.change.v1" => &["epoch", "change_id", "ciphertext"],
-        "snailfish.snapshot.v1" => &["epoch", "state", "ciphertext"],
-        "snailfish.accept.v1" => &["snapshot", "applied"],
+        "snailfish.grant.v2" => &["device", "keys"],
+        "snailfish.epoch.v2" => &["epoch", "removed", "stay", "commitment", "keys"],
+        "snailfish.recovery.v2" => &["recovery", "proof", "keys"],
+        "snailfish.device.v2" | "snailfish.level.v2" => &["level"],
+        "snailfish.change.v2" => &["epoch", "change_id", "ciphertext"],
+        "snailfish.snapshot.v2" => &["epoch", "state", "ciphertext"],
+        "snailfish.accept.v2" => &["snapshot", "applied"],
         _ => return Err(bad(format!("unknown record type `{payload_type}`"))),
     };
     let mut names = vec!["log", "author", "base"];
@@ -304,21 +305,21 @@ pub fn parse_payload(payload_type: &str, payload: &[u8]) -> Result<Record, Parse
     let author = parse_author(f.str("author")?)?;
     let base = position(f.get("base")?, "base")?;
     let body = match payload_type {
-        "snailfish.genesis.v1" => genesis(&f, &author, &log, &base)?,
-        "snailfish.grant.v1" => grant(&f)?,
-        "snailfish.epoch.v1" => epoch_record(&f)?,
-        "snailfish.recovery.v1" => recovery_record(&f, &author, &log)?,
+        "snailfish.genesis.v2" => genesis(&f, &author, &log, &base)?,
+        "snailfish.grant.v2" => grant(&f)?,
+        "snailfish.epoch.v2" => epoch_record(&f)?,
+        "snailfish.recovery.v2" => recovery_record(&f, &author, &log)?,
 
-        "snailfish.device.v1" | "snailfish.level.v1" => {
+        "snailfish.device.v2" | "snailfish.level.v2" => {
             require_device(&author)?;
             let level = f.int("level", 1, 65535)?;
-            if payload_type == "snailfish.device.v1" {
+            if payload_type == "snailfish.device.v2" {
                 Body::Device { level }
             } else {
                 Body::Level { level }
             }
         }
-        "snailfish.change.v1" => {
+        "snailfish.change.v2" => {
             require_device(&author)?;
             Body::Change {
                 epoch: f.int("epoch", 1, MAX_INT)?,
@@ -327,7 +328,7 @@ pub fn parse_payload(payload_type: &str, payload: &[u8]) -> Result<Record, Parse
                 ciphertext: ciphertext(&f)?,
             }
         }
-        "snailfish.snapshot.v1" => {
+        "snailfish.snapshot.v2" => {
             require_device(&author)?;
             Body::Snapshot {
                 epoch: f.int("epoch", 1, MAX_INT)?,
@@ -335,7 +336,7 @@ pub fn parse_payload(payload_type: &str, payload: &[u8]) -> Result<Record, Parse
                 ciphertext: ciphertext(&f)?,
             }
         }
-        "snailfish.accept.v1" => {
+        "snailfish.accept.v2" => {
             require_device(&author)?;
             let s = Fields::object(f.get("snapshot")?, "snapshot", &["position", "hash"])?;
             Body::Accept {
@@ -368,7 +369,7 @@ pub fn parse_payload(payload_type: &str, payload: &[u8]) -> Result<Record, Parse
 pub fn parse_statement(payload_type: &str, payload: &[u8]) -> Result<Statement, ParseError> {
     let map = strict::parse_object(payload)?;
     match payload_type {
-        "snailfish.checkpoint.v1" => {
+        "snailfish.checkpoint.v2" => {
             let f = Fields::exact(&map, "checkpoint", &["log", "author", "position", "digest"])?;
             let Author::Device(author) = parse_author(f.str("author")?)? else {
                 return Err(bad("checkpoint: rule 6.3: the author must be a device ID"));
@@ -382,7 +383,7 @@ pub fn parse_statement(payload_type: &str, payload: &[u8]) -> Result<Statement, 
                 },
             })
         }
-        "snailfish.delete.v1" => {
+        "snailfish.delete.v2" => {
             let f = Fields::exact(&map, "delete", &["log", "author", "head", "expires"])?;
             Ok(Statement::Delete {
                 log: log_id(&f, "log")?,
@@ -391,7 +392,7 @@ pub fn parse_statement(payload_type: &str, payload: &[u8]) -> Result<Statement, 
                 expires: f.int("expires", 0, MAX_INT)?,
             })
         }
-        "snailfish.confirm.v1" => {
+        "snailfish.confirm.v2" => {
             let f = Fields::exact(
                 &map,
                 "confirm",
@@ -463,15 +464,16 @@ fn epoch_record(f: &Fields<'_>) -> Result<Body, ParseError> {
 fn recovery_record(f: &Fields<'_>, author: &Author, log: &[u8; 16]) -> Result<Body, ParseError> {
     require_recovery(author)?;
     let recovery = keys_obj(f.get("recovery")?, "recovery")?;
-    let proof: [u8; 64] = bin_exact(f, "proof", 64)?
+    let proof: Box<SigBytes> = bin_exact(f, "proof", SIG_LEN)?
+        .into_boxed_slice()
         .try_into()
-        .map_err(|_| bad("recovery.proof: rule 7: not 64 bytes"))?;
+        .map_err(|_| bad(format!("recovery.proof: rule 7: must be {SIG_LEN} bytes")))?;
     let keys = key_sets(f, "keys")?;
     // PROTOCOL.md 6.2: the record holds every input of the proof, so the
     // parser checks it. keys_from already refused a weak or non-canonical key.
     let msg = crate::recovery::proof_message(log, &recovery.sign, &recovery.seal[..]);
-    crate::sig::PublicKey::from_bytes(&recovery.sign)
-        .and_then(|pk| pk.verify_raw(&msg, &proof))
+    composite::PublicKey::from_bytes(&recovery.sign[..])
+        .and_then(|pk| pk.verify(&msg, &proof[..]))
         .map_err(|e| bad(format!("recovery.proof: rule 6.2: {e}")))?;
     let new_id = recovery_id(&recovery.sign, &recovery.seal);
     if !matches!(keys.as_slice(), [k] if k.to == Author::Recovery(new_id)) {
@@ -626,10 +628,13 @@ fn keys_obj(value: &Value, what: &'static str) -> Result<Keys, ParseError> {
 }
 
 fn keys_from(f: &Fields<'_>) -> Result<Keys, ParseError> {
-    let sign = bin32(f, "sign")?;
+    let sign: Box<PkBytes> = bin_exact(f, "sign", PK_LEN)?
+        .into_boxed_slice()
+        .try_into()
+        .map_err(|_| bad(format!("sign: rule 7: must be {PK_LEN} bytes")))?;
     // PROTOCOL.md 6.1: a record must not introduce a key that no signature
     // can verify, or a second encoding of one key.
-    crate::sig::PublicKey::from_bytes(&sign).map_err(|e| bad(format!("sign: rule 6.1: {e}")))?;
+    composite::PublicKey::from_bytes(&sign[..]).map_err(|e| bad(format!("sign: rule 6.1: {e}")))?;
     let seal: Box<[u8; SEAL_PK_LEN]> = bin_exact(f, "seal", SEAL_PK_LEN)?
         .into_boxed_slice()
         .try_into()
@@ -747,13 +752,13 @@ mod tests {
     #[test]
     fn vector_bodies_and_security_class() {
         let want = [
-            ("snailfish.genesis.v1", true),
-            ("snailfish.grant.v1", true),
-            ("snailfish.change.v1", false),
-            ("snailfish.snapshot.v1", false),
-            ("snailfish.accept.v1", false),
-            ("snailfish.device.v1", true),
-            ("snailfish.level.v1", true),
+            ("snailfish.genesis.v2", true),
+            ("snailfish.grant.v2", true),
+            ("snailfish.change.v2", false),
+            ("snailfish.snapshot.v2", false),
+            ("snailfish.accept.v2", false),
+            ("snailfish.device.v2", true),
+            ("snailfish.level.v2", true),
         ];
         for (i, (t, sec)) in want.iter().enumerate() {
             let (ty, v) = entry(i.wrapping_add(1));
@@ -761,13 +766,13 @@ mod tests {
             let r = reparse(&ty, &v).unwrap();
             assert_eq!(r.is_security(), *sec, "{t}");
             match (&r.body, *t) {
-                (Body::Device { level: 2 }, "snailfish.device.v1")
-                | (Body::Level { level: 2 }, "snailfish.level.v1")
-                | (Body::Genesis { .. }, "snailfish.genesis.v1")
-                | (Body::Grant { .. }, "snailfish.grant.v1")
-                | (Body::Change { .. }, "snailfish.change.v1")
-                | (Body::Snapshot { .. }, "snailfish.snapshot.v1")
-                | (Body::Accept { .. }, "snailfish.accept.v1") => {}
+                (Body::Device { level: 3 }, "snailfish.device.v2")
+                | (Body::Level { level: 3 }, "snailfish.level.v2")
+                | (Body::Genesis { .. }, "snailfish.genesis.v2")
+                | (Body::Grant { .. }, "snailfish.grant.v2")
+                | (Body::Change { .. }, "snailfish.change.v2")
+                | (Body::Snapshot { .. }, "snailfish.snapshot.v2")
+                | (Body::Accept { .. }, "snailfish.accept.v2") => {}
                 (b, t) => panic!("{t}: {b:?}"),
             }
         }
@@ -831,41 +836,49 @@ mod tests {
         let (t, v) = entry(9);
         assert!(reparse(&t, &v).is_ok());
         let keys = v["keys"].as_array().unwrap().clone();
-        // A device in stay without a key set: drop the first device set and
-        // add a second recovery-ID set at the end.
+        // Each case sorts its list by the ID hex, so that only the rule under
+        // test can fail (the order rule of 6.1 holds).
+        let sorted = |mut ks: Vec<serde_json::Value>| {
+            ks.sort_by(|a, b| a["to"].as_str().unwrap()[2..].cmp(&b["to"].as_str().unwrap()[2..]));
+            serde_json::Value::from(ks)
+        };
+        let is_device = |k: &serde_json::Value| k["to"].as_str().unwrap().starts_with("d_");
+        let first_device = keys.iter().position(is_device).unwrap();
+        let recovery_set = keys.iter().position(|k| !is_device(k)).unwrap();
+        // A device in stay without a key set: drop one device set and add a
+        // second recovery-ID set.
         let mut missing = v.clone();
-        let mut ks = keys[1..].to_vec();
-        let mut extra = keys[2].clone();
+        let mut ks = keys.clone();
+        let mut extra = ks.remove(first_device);
         extra["to"] = format!("r_{}", "ff".repeat(32)).into();
         ks.push(extra);
-        missing["keys"] = ks.into();
+        missing["keys"] = sorted(ks);
         assert!(reparse(&t, &missing).is_err());
         // No recovery key set: replace it with a device that is not in stay.
         let mut norec = v.clone();
         let mut ks = keys.clone();
-        ks[2]["to"] = format!("d_{}", "ff".repeat(32)).into();
-        norec["keys"] = ks.into();
+        ks[recovery_set]["to"] = format!("d_{}", "ff".repeat(32)).into();
+        norec["keys"] = sorted(ks);
         assert!(reparse(&t, &norec).is_err());
         // One key set too few.
         let mut few = v.clone();
         few["keys"] = keys[..2].to_vec().into();
         assert!(reparse(&t, &few).is_err());
-        // Each count is right, but a device in stay has no key set: the
-        // second device set goes to a device that is not in stay. The ID
-        // 99.. keeps the list sorted between 28.. and ab...
+        // Each count is right, but a device in stay has no key set: one
+        // device set goes to a device that is not in stay.
         let mut other = v.clone();
         let mut ks = keys.clone();
-        ks[1]["to"] = format!("d_99{}", "00".repeat(31)).into();
-        other["keys"] = ks.into();
+        ks[first_device]["to"] = format!("d_99{}", "00".repeat(31)).into();
+        other["keys"] = sorted(ks);
         assert!(reparse(&t, &other).is_err());
         // Each device in stay and one recovery ID have a set, plus one more
-        // device set. The ID ab50.. sorts between ab3d.. and ab76...
+        // device set.
         let mut more = v;
         let mut ks = keys.clone();
-        let mut extra = keys[1].clone();
+        let mut extra = keys[first_device].clone();
         extra["to"] = format!("d_ab50{}", "00".repeat(30)).into();
-        ks.insert(2, extra);
-        more["keys"] = ks.into();
+        ks.push(extra);
+        more["keys"] = sorted(ks);
         assert!(reparse(&t, &more).is_err());
     }
 
@@ -931,13 +944,14 @@ mod tests {
         }
     }
 
-    /// [VER-4] [VER-5]: after `snailfish.change.v`, the byte `1` is a known
+    /// [VER-4] [VER-5]: after `snailfish.change.v`, the byte `2` is a known
     /// record and each other ASCII byte is unknown content, never an update.
+    /// The `v1` type of release 0.2 is unknown content too.
     #[test]
     fn classify_change_version_byte() {
         for c in 0u8..128 {
             let t = format!("snailfish.change.v{}", char::from(c));
-            let want = if c == b'1' {
+            let want = if c == b'2' {
                 TypeClass::Record
             } else {
                 TypeClass::UnknownContent
@@ -958,12 +972,12 @@ mod tests {
 
     #[test]
     fn classify_follows_protocol_6_4() {
-        assert_eq!(classify("snailfish.change.v1"), TypeClass::Record);
-        assert_eq!(classify("snailfish.checkpoint.v1"), TypeClass::Statement);
-        assert_eq!(classify("snailfish.change.v2"), TypeClass::UnknownContent);
+        assert_eq!(classify("snailfish.change.v2"), TypeClass::Record);
+        assert_eq!(classify("snailfish.checkpoint.v2"), TypeClass::Statement);
+        assert_eq!(classify("snailfish.change.v3"), TypeClass::UnknownContent);
         assert_eq!(classify("snailfish.snapshot.v9"), TypeClass::UnknownContent);
-        assert_eq!(classify("snailfish.accept.v2"), TypeClass::UpdateRequired);
-        assert_eq!(classify("snailfish.grant.v2"), TypeClass::UpdateRequired);
+        assert_eq!(classify("snailfish.accept.v3"), TypeClass::UpdateRequired);
+        assert_eq!(classify("snailfish.grant.v3"), TypeClass::UpdateRequired);
         assert_eq!(classify("snailfish.changes.v1"), TypeClass::UpdateRequired);
         assert_eq!(classify("snailfish.change"), TypeClass::UpdateRequired);
         assert_eq!(classify(""), TypeClass::UpdateRequired);
@@ -981,8 +995,8 @@ mod tests {
         }
         assert_eq!(
             security_sql(),
-            "payload_type IN ('snailfish.genesis.v1', 'snailfish.grant.v1', 'snailfish.epoch.v1', \
-             'snailfish.recovery.v1', 'snailfish.device.v1', 'snailfish.level.v1')"
+            "payload_type IN ('snailfish.genesis.v2', 'snailfish.grant.v2', 'snailfish.epoch.v2', \
+             'snailfish.recovery.v2', 'snailfish.device.v2', 'snailfish.level.v2')"
         );
     }
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -536,7 +535,7 @@ func parseEnvelope(text string) (*parsedEnvelope, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sig: %w", err)
 	}
-	if len(sig) != 64 {
+	if len(sig) != compositeSigLn {
 		return nil, fmt.Errorf("sig has %d bytes", len(sig))
 	}
 	return &parsedEnvelope{pt, payload, sig}, nil
@@ -561,7 +560,7 @@ func checkEnvelopes(p *protocolJ) error {
 		if sg == nil {
 			return fmt.Errorf("%s: unknown signer %q", what, signer)
 		}
-		if !ed25519.Verify(sg.signPk, pae(e.ptype, e.payload), e.sig) {
+		if !verifySig(sg.signPk, pae(e.ptype, e.payload), e.sig) {
 			return fmt.Errorf("%s: signature does not verify", what)
 		}
 		if hx(recordHash(e.ptype, e.payload, e.sig)) != recordHashHex {
@@ -585,7 +584,7 @@ func checkEnvelopes(p *protocolJ) error {
 			return fmt.Errorf("envelope %q: valid=%v but reader says %v", e.Name, e.Valid, err)
 		}
 		if e.Valid {
-			if !ed25519.Verify(signers["A"].signPk, pae(pe.ptype, pe.payload), pe.sig) {
+			if !verifySig(signers["A"].signPk, pae(pe.ptype, pe.payload), pe.sig) {
 				return fmt.Errorf("envelope %q: signature does not verify", e.Name)
 			}
 			if hx(recordHash(pe.ptype, pe.payload, pe.sig)) != e.RecordHash || e.RecordHash != p.Log.Entries[2].RecordHash {

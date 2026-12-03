@@ -6,10 +6,10 @@
 use std::path::PathBuf;
 
 use serde_json::Value;
+use snailfish_protocol::composite::SecretKey;
 use snailfish_protocol::encoding::decode_id;
 use snailfish_protocol::envelope::Envelope;
 use snailfish_protocol::request::{self, Params, Target};
-use snailfish_protocol::sig::SecretKey;
 use snailfish_protocol::space::{
     MemorySpace, Mode, SpaceView, Verdict, check_append, check_genesis,
 };
@@ -38,9 +38,9 @@ fn key_of(h: &Value, name: &str) -> Option<(SecretKey, [u8; 32], bool)> {
             .iter()
             .find(|d| d["name"] == name)
         {
-            let seed: [u8; 32] = hex::decode(s(&d["sign_seed"])).unwrap().try_into().unwrap();
+            let seed: [u8; 64] = hex::decode(s(&d["sign_seed"])).unwrap().try_into().unwrap();
             return Some((
-                SecretKey::from_seed(&seed),
+                SecretKey::from_bytes(&seed),
                 decode_id::<32>(s(&d["id"]), prefix).unwrap(),
                 prefix == "r_",
             ));
@@ -134,8 +134,8 @@ fn relay_check_blocked(
         });
     let now = h["now"].as_u64().unwrap();
     let v = request::check(&pairs, &t, s(&c["body"]).as_bytes(), now, |id, recovery| {
-        let found = match body_key {
-            Some((k, sign)) => (id == &k && !recovery).then_some(sign),
+        let found = match &body_key {
+            Some((k, sign)) => (id == k && !recovery).then(|| sign.clone()),
             None if recovery => {
                 let route = (t.method == "GET" && t.path.ends_with("/entries"))
                     || (t.method == "POST" && t.path.ends_with("/append"));
@@ -143,7 +143,7 @@ fn relay_check_blocked(
             }
             None if blocked.contains(id) => return Err(request::RequestError::Blocked),
             None if sp.is_removed(id) => return Err(request::RequestError::Removed),
-            None => sp.state.devices.get(id).copied(),
+            None => sp.state.devices.get(id).cloned(),
         };
         found.ok_or(request::RequestError::UnknownDevice)
     })
@@ -192,7 +192,7 @@ fn signed_requests_match_go_bytes_and_verify() {
             s(&c["signature_base"]),
             "{name}"
         );
-        let signed = request::sign(&sk, &t, body, &p);
+        let signed = request::sign_deterministic(&sk, &t, body, &p).unwrap();
         let ours: Vec<(String, String)> = signed
             .pairs()
             .iter()

@@ -17,7 +17,9 @@ The `protocol` crate, the sync engine, the Python binding and the Swift binding 
 
 ## Independence
 
-The Go generator uses the Go standard library (`crypto/ed25519`, `crypto/mldsa`, `crypto/sha256`, `crypto/hkdf` and `crypto/hpke`), `golang.org/x/crypto/chacha20poly1305` and `filippo.io/edwards25519`. The last one checks that a `sign` key is canonical and not of small order. It does not call Rust. The Rust code therefore checks its output against a second implementation of `PROTOCOL.md`.
+The Go generator uses the Go standard library (`crypto/ed25519`, `crypto/mldsa`, `crypto/sha256`, `crypto/hkdf` and `crypto/hpke`), `golang.org/x/crypto/chacha20poly1305` and `filippo.io/edwards25519`. The last one checks that the Ed25519 part of a `sign` key is canonical and not of small order. It does not call Rust. The Rust code therefore checks its output against a second implementation of `PROTOCOL.md`.
+
+Each signature in each file is a composite signature of `PROTOCOL.md` 7.4 with deterministic ML-DSA-65 (`rnd` of 32 zero bytes). A reader can therefore sign again and compare each byte.
 
 Go `crypto/hpke` takes no fixed ephemeral key, so each run makes new `sealed` bytes. The committed files are the reference. Run the generator only after a format change.
 
@@ -32,6 +34,9 @@ Go `crypto/hpke` takes no fixed ephemeral key, so each run makes new `sealed` by
 ## Format of `protocol.json`
 
 All byte strings are lowercase hex, unless the field name ends in `_b64` or is a payload or envelope string.
+
+- `sign_seed` is the 64-byte composite signing key `sign_sk` = `mldsa_seed || ed_seed` (`PROTOCOL.md` 7.4). For a recovery key, section 9 derives both seeds from `secret`. Every file uses this form of `sign_seed`.
+- `sign_pk` is the 1,984-byte composite public key. `sig` is the 3,373-byte composite signature.
 
 ```text
 {
@@ -59,7 +64,8 @@ All byte strings are lowercase hex, unless the field name ends in `_b64` or is a
 ```
 
 - `log.entries` is one valid log: genesis, grant, change, snapshot, accept, device, level, epoch (removal), change in epoch 2, recovery. Each record has the correct base.
-- `envelopes` holds variants of the change at position 3: URL-safe base64, no padding, another `keyid`, no `keyid`, unknown fields with any JSON value (`1.5e3`, `-0`, 9007199254740993, a nested object), an unknown field in the `signatures` entry, extra whitespace, and invalid cases (two signatures, no signature, a duplicate key at the top level, in the `signatures` entry or in a nested unknown object, a 63-byte signature, an empty payload). A valid variant has the record hash of position 3.
+- The genesis record has write level 2, and each device object has level 2. The device and level records name level 3. Section 6 accepts them, but 10.6 step 11 refuses them, because level 2 is the only level (DESIGN.md C71).
+- `envelopes` holds variants of the change at position 3: URL-safe base64, no padding, another `keyid`, no `keyid`, unknown fields with any JSON value (`1.5e3`, `-0`, 9007199254740993, a nested object), an unknown field in the `signatures` entry, extra whitespace, and invalid cases (two signatures, no signature, a duplicate key at the top level, in the `signatures` entry or in a nested unknown object, a 3,372-byte signature, an empty payload). A valid variant has the record hash of position 3.
 - `key_sets` names each key set by its log position and its index in `keys`. `plaintext` is the expected content after `Open`.
 
 ## Format of `strict-json.json`
@@ -69,7 +75,8 @@ All byte strings are lowercase hex, unless the field name ends in `_b64` or is a
 ```
 
 - `rule` is the rule number of `PROTOCOL.md` section 3, or `"6.2"` for a field rule of section 6.
-- Section 6 cases break one rule each. They cover a non-canonical or small-order `sign` key, a bad recovery proof, a device in both `removed` and `stay`, and an epoch record with two key sets to recovery IDs.
+- Section 6 cases break one rule each. They cover a composite `sign` key with a non-canonical or small-order Ed25519 part, a `sign` key of 1,983 bytes, a bad recovery proof, a recovery proof of 3,372 bytes, a device in both `removed` and `stay`, and an epoch record with two key sets to recovery IDs.
+- In the case `recovery-sign-small-order`, only the key rule fails. The ML-DSA-65 part of the proof is valid, and the Ed25519 part (R = identity, S = 0) is valid for the identity key.
 - `payload_hex` holds the bytes of a case that is not valid UTF-8. Then `payload` is null.
 
 ## Format of `recovery-key.json`
@@ -87,7 +94,7 @@ All times are Unix seconds. Byte strings are lowercase hex, unless the field is 
   "version": 1,
   "authority": "sync.example.net",    the configured relay authority
   "now": n,                           the relay time for every case
-  "limits": { the limits object of PROTOCOL.md 10.4 },  small values, so a too large case stays small
+  "limits": { the limits object of PROTOCOL.md 10.4 },  small values, so a too large case stays small. max_request_bytes holds each request body of the file, except the repair allowance cases
   "used_nonces": [ [keyid, nonce hex] ],                 nonces that the tenant file holds before each case
   "tenant": "t_...", "log_id": "l_...",
   "devices": [ { "name", "sign_seed", "id" } ],     A, B and C of protocol.json
@@ -195,15 +202,16 @@ All times are Unix seconds. Byte strings are lowercase hex, unless the field is 
 
 - Each `signed` case verifies with the `sign_seed` public key of its signer. `headers` are the exact header values.
 - Each `invalid` case breaks one check of `PROTOCOL.md` 8.6, or the session cookie rule of section 10 (also with other cookies in the header). The relay returns `error` for it.
+- The `invalid` cases `alg-ed25519-release-0.2` and `tag-request-v1-release-0.2` hold the parameters of release 0.2 with a valid composite signature over that line (`bad_signature`, 8.4).
 - The `signed` case `post-setup-token` is signed by C. C is not active in the space. Step 5 of 8.6 accepts the device of the `device` keys of the body (12.3). The space has the devices of `space.log` as active devices.
 - `space.log` is the log of the space before each `append` case: genesis (recovery key R1, first device A), a change by A, a grant to B by A, and a change by B. Each `append` case starts from this log, so the cases are independent.
-- `append` covers a new change, an exact retry (`known`), the same `change_id` with another record hash (`conflict`), a second copy in one request, a bad base, a base at or after the new position, an author that differs from the request signer (a record by C that A sends), another log ID, an unsupported type, a wrong epoch, a too large change, a grant of an active device, and one request with mixed results.
+- `append` covers a new change, an exact retry (`known`), the same `change_id` with another record hash (`conflict`), a second copy in one request, a bad base, a base at or after the new position, an author that differs from the request signer (a record by C that A sends), another log ID, a level record of level 3 (`unsupported`), a change with the `v1` type of release 0.2 (`invalid_record`, an unknown type), a wrong epoch, a too large change, a grant of an active device, and one request with mixed results.
 - `append` also covers the base rule for security records ([LOG-7]): a grant whose base is before the last security record is `stale_base`, and a grant whose base is after the last security record but before a change is `stored`.
 - `append_hold` covers a change (`on_hold`), an exact retry of a stored change (`known`), a grant (`stored`) and a grant with a stale base (`stale_base`) during a hold ([LOG-14]).
 - `fetch` lists the positions that a fetch returns from `space.log`, and the `hold` field of the response.
 - `status` covers a report during a hold with a tip in the log, a tip after the head, a tip with another digest, a report without a hold, and malformed bodies.
 - `repair` covers a repair in one start, in a start and chunks, a repair during a hold, a signer whose grant is only in the request entries ([LOG-12]), a signer that is active nowhere, a wrong base, a gap in the positions, an entry with a bad signature, a stub ([LOG-11]), a wrong tip, a second device during a session (`repair_busy`), a restart by the same device, a session after expiry, a finish after expiry, a chunk from another device, an unknown session, a known `change_id` in the entries, a wrong base with a signer whose grant is in the entries, a body at and over the repair allowance, and a malformed start.
-- `append` also covers authors of `PROTOCOL.md` 10.6 steps 6 to 8 and 11: a grant by the current recovery ID R1 that B sends (`stored`), a grant by the recovery ID R2, which is not the current one (`not_active`), an epoch record by R1 (`unsupported`), and a change by R1 (`invalid_record`, because section 6.2 allows only a device ID).
+- `append` also covers authors of `PROTOCOL.md` 10.6 steps 6 to 8 and 11: a grant by the current recovery ID R1 that B sends (`stored`), a grant by the recovery ID R2, which is not the current one (`not_active`), an epoch record by R1 (`stored`), and a change by R1 (`invalid_record`, because section 6.2 allows only a device ID).
 - `enroll` covers the enrollment session of `PROTOCOL.md` 10.10. A opens each session, and C is the new device. The messages are those of the `a-trusted-c-new` transcript of `enroll.json`.
 - `enroll` covers an honest run of the six slots with a read after each step, an exact retry of open (the stored `expires`), an open by another device (`session_exists`), the trusted route by another active device (`unknown_session`), and exact retries of a slot with the same value, another key order and other whitespace.
 - `enroll` also covers each message out of order (`bad_step`), a `done` body and a trusted `hello` body on the new-device route, a `confirm` body and a new-device `hello` body on the trusted route, a `done` body with another tenant (`bad_request`), and writes after done (`session_closed`, except exact retries).
@@ -213,7 +221,7 @@ All times are Unix seconds. Byte strings are lowercase hex, unless the field is 
 - A reader signs each request of a signed step with the `sign_seed` of its signer, a `created` of `at` and a nonce that it did not use before.
 
 - `append_quota` starts each case from `space.log`. The stored change bytes are the sum of the byte lengths of the change envelopes of the log, as `space.log` holds them (10.6 step 14). Security records do not count. A reader sets the space quota to `quota` and checks that it computes `used`.
-- `append` also holds the M7 state rules of 10.6 steps 11 to 13: epoch records, recovery records, device and level records, grants after a rotation and after a removal. Their key sets reuse stored `sealed` bytes of the same length, so they do not open. The relay never opens a key set, and `protocol.json` checks the key sets that a device opens.
+- `append` also holds the M7 state rules of 10.6 steps 11 to 13: epoch records, recovery records, device and level records, grants after a rotation and after a removal, and a grant of a device of level 1, below the write level 2. Their key sets reuse stored `sealed` bytes of the same length, so they do not open. The relay never opens a key set, and `protocol.json` checks the key sets that a device opens.
 - `append_reserve` starts each case from `space.log`, with the security record reserve `reserve` and `security_today` security records that the request `keyid` stored today (10.6 steps 14 and 15).
 - `access` starts each case from `space.log` plus the `extra` records, with the devices in `blocked` blocked in the tenant file. `error` is the error of 8.6 steps 5 to 7, or empty for a request that passes them. `recovery` lists the recovery keys of the world, as `devices` lists the devices.
 - `append_quota` covers a change that fits exactly, a change one byte over (`quota`, nothing stored), a grant at a full quota (`stored`), an exact retry at a full quota (`known`), two changes in one request where the first counts for the second, and an envelope with extra whitespace, which counts with its length in the request.
@@ -222,7 +230,7 @@ All times are Unix seconds. Byte strings are lowercase hex, unless the field is 
 - `redirect_uris`, `states` and `authorize` cover one rule of 12.2 for each invalid case. A reader decodes each `authorize` name and value once, as `application/x-www-form-urlencoded`, so `+` is a space.
 - `setup_token` cases run against `setup_codes` at the relay time `now`, with no used nonce. The response also holds a `token` that the relay makes. A reader checks only that it is an `st_` text.
 - `setup_token` covers a valid exchange, malformed bodies, a duplicate key, a `keyid` that is not the device ID of `device` (`unknown_device`), the session cookie (alone and among other cookies), a foreign cookie that the relay ignores, and each `bad_setup` cause of 12.3 steps 4 and 5.
-- `put` cases run against `setup_tokens` at the relay time `now`, after 8.6 steps 1 to 4. They cover a create (`201`), exact retries with an unknown or expired token (`200`), another genesis record (`space_exists`), malformed `setup` values (`bad_request`), each `bad_setup` cause of 10.5 step 3, a signer that is not the genesis device and a genesis record of another log.
+- `put` cases run against `setup_tokens` at the relay time `now`, after 8.6 steps 1 to 4. They cover a create (`201`), exact retries with an unknown or expired token (`200`), another genesis record (`space_exists`), malformed `setup` values (`bad_request`), each `bad_setup` cause of 10.5 step 3, a signer that is not the genesis device, a genesis record of another log, genesis records of level 1 and 3 (`invalid_record`, because level 2 is the only level), and a genesis record of level 2 whose first device has level 1 (`invalid_record`, because the device level is below the write level).
 - `device_status` covers valid bodies and one rule of 10.11 or section 3 for each invalid body.
 - `webhook.urls` uses `webhook.allowlist`. An IPv6 entry of the allowlist has no brackets. The cases cover a query, default and explicit ports, port limits, IPv6 literals in and not in their shortest form, and bytes that the target does not allow. `webhook.messages` escapes `"`, `\` and control characters, and writes each other character as UTF-8.
 

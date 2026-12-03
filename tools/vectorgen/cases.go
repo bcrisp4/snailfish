@@ -242,13 +242,13 @@ func sealedOf(keys, to string) string {
 }
 
 func deviceWithSign(p *party, sign []byte, name string, level int) (string, []byte) {
-	id := sha(frame(s("snailfish.device-id.v1"), sign, p.sealPk))
+	id := sha(frame(s("snailfish.device-id.v2"), sign, p.sealPk))
 	return obj("id", q("d_"+hx(id)), "sign", q(b64(sign)), "seal", q(b64(p.sealPk)),
 		"name", q(name), "level", fmt.Sprint(level)), id
 }
 
 func recoveryWithSign(p *party, sign []byte) (string, []byte) {
-	return obj("sign", q(b64(sign)), "seal", q(b64(p.sealPk))), sha(frame(s("snailfish.recovery-id.v1"), sign, p.sealPk))
+	return obj("sign", q(b64(sign)), "seal", q(b64(p.sealPk))), sha(frame(s("snailfish.recovery-id.v2"), sign, p.sealPk))
 }
 
 // signKeyCases covers PROTOCOL.md 6.1 (sign keys) and 6.2 (recovery proof, epoch rules).
@@ -266,12 +266,19 @@ func signKeyCases(p *protocolJ, w *world) []caseSpec {
 	et, epoch := field(9)
 	rt, recov := field(11)
 
+	// withEd replaces the Ed25519 part of the composite key of p.
+	withEd := func(p *party, ed []byte) []byte { return cat(p.signPk[:mldsaPkLen], ed) }
+
 	// grant: device.sign
 	for _, c := range []struct {
 		name string
 		key  []byte
-	}{{"grant-device-sign-non-canonical", nonCanonicalKey}, {"grant-device-sign-small-order", identityKey}} {
-		dev, id := deviceWithSign(w.B, c.key, "Phone", 1)
+	}{
+		{"grant-device-sign-non-canonical", withEd(w.B, nonCanonicalKey)},
+		{"grant-device-sign-small-order", withEd(w.B, identityKey)},
+		{"grant-device-sign-1983-bytes", w.B.signPk[:compositePkLen-1]},
+	} {
+		dev, id := deviceWithSign(w.B, c.key, "Phone", 2)
 		keys := renderKeySets(ksItem{id, idt(id, "d_"), []int{1}, sealedOf(grant.get("keys"), w.B.idText)})
 		add(c.name, grt, grant.set("device", dev).set("keys", keys).render(), false)
 	}
@@ -286,8 +293,8 @@ func signKeyCases(p *protocolJ, w *world) []caseSpec {
 			ksItem{rid, idt(rid, "r_"), []int{1}, sealedOf(gk, w.R1.idText)})
 		return genesis.set("author", q(idt(rid, "r_"))).set("recovery", rec).set("device", dev).set("keys", keys).render()
 	}
-	add("genesis-recovery-sign-non-canonical", gt, genesisWith(nonCanonicalKey, w.A.signPk), false)
-	add("genesis-device-sign-small-order", gt, genesisWith(w.R1.signPk, identityKey), false)
+	add("genesis-recovery-sign-non-canonical", gt, genesisWith(withEd(w.R1, nonCanonicalKey), w.A.signPk), false)
+	add("genesis-device-sign-small-order", gt, genesisWith(w.R1.signPk, withEd(w.A, identityKey)), false)
 
 	// recovery record
 	rk := recov.get("keys")
@@ -297,22 +304,36 @@ func signKeyCases(p *protocolJ, w *world) []caseSpec {
 		return recov.set("recovery", rec).set("proof", q(b64(proof))).set("keys", keys).render()
 	}
 	proofMsg := frame(s("snailfish.recovery-proof.v1"), w.logID, w.R2.signPk, w.R2.sealPk)
-	good := ed25519.Sign(w.R2.signPriv, proofMsg)
-	// The identity key with R = identity and S = 0 is a valid Ed25519 signature, so only the key rule fails.
-	identityProof := append(append([]byte{}, identityKey...), make([]byte, 32)...)
-	idMsg := frame(s("snailfish.recovery-proof.v1"), w.logID, identityKey, w.R2.sealPk)
-	if !ed25519.Verify(identityKey, idMsg, identityProof) {
-		panic("identity proof does not verify")
+	good := w.R2.sign(proofMsg)
+	// The Ed25519 part of the key is the identity. For it, R = identity and
+	// S = 0 is a valid Ed25519 signature, and the ML-DSA-65 part is a valid
+	// signature by R2. Only the key rule of 7.4 step 2 fails.
+	idKey := withEd(w.R2, identityKey)
+	idMsg := frame(s("snailfish.recovery-proof.v1"), w.logID, idKey, w.R2.sealPk)
+	idMldsa, err := w.R2.signKey.mldsaSign(idMsg, compositeLabel)
+	if err != nil {
+		panic(err)
+	}
+	identityProof := cat(idMldsa, identityKey, make([]byte, 32))
+	if !ed25519.Verify(identityKey, frame(s(compositeLabel), idMsg), identityProof[mldsaSigLen:]) {
+		panic("identity proof: Ed25519 part does not verify")
+	}
+	if !verifySig(w.R2.signPk, idMsg, cat(idMldsa, w.R2.signKey.mustSign(idMsg)[mldsaSigLen:])) {
+		panic("identity proof: ML-DSA-65 part does not verify")
+	}
+	if compositeVerify(idKey, idMsg, identityProof) != errKey {
+		panic("identity proof: the key rule does not fail first")
 	}
 	add("recovery-sign-small-order", rt, func() string {
-		rec, rid := recoveryWithSign(w.R2, identityKey)
+		rec, rid := recoveryWithSign(w.R2, idKey)
 		keys := renderKeySets(ksItem{rid, idt(rid, "r_"), []int{1, 2}, sealedOf(rk, w.R2.idText)})
 		return recov.set("recovery", rec).set("proof", q(b64(identityProof))).set("keys", keys).render()
 	}(), false)
-	add("recovery-proof-wrong-key", rt, recoveryWith(w.R2.signPk, ed25519.Sign(w.R1.signPriv, proofMsg)), false)
+	add("recovery-proof-wrong-key", rt, recoveryWith(w.R2.signPk, w.R1.sign(proofMsg)), false)
 	flipped := append([]byte{}, good...)
 	flipped[0] ^= 1
 	add("recovery-proof-flipped-byte", rt, recoveryWith(w.R2.signPk, flipped), false)
+	add("recovery-proof-3372-bytes", rt, recoveryWith(w.R2.signPk, good[:compositeSigLn-1]), false)
 
 	// epoch record
 	ek := epoch.get("keys")

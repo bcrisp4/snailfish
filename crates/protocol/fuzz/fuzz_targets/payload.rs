@@ -8,7 +8,7 @@ use snailfish_protocol::records;
 fuzz_target!(|data: &[u8]| {
     let (ptype, payload) = match data.iter().position(|&b| b == 0) {
         Some(i) => (&data[..i], &data[i + 1..]),
-        None => (&b"snailfish.change.v1"[..], data),
+        None => (&b"snailfish.change.v2"[..], data),
     };
     let Ok(ptype) = std::str::from_utf8(ptype) else {
         return;

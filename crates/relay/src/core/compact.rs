@@ -18,7 +18,7 @@ use crate::store::StoreError;
 /// The payload types that count against the space quota and the snapshot
 /// reserve (`PROTOCOL.md` 10.6 step 16, [CMP-18]).
 pub(super) const COUNTED: &str =
-    "payload_type IN ('snailfish.change.v1', 'snailfish.snapshot.v1', 'snailfish.accept.v1')";
+    "payload_type IN ('snailfish.change.v2', 'snailfish.snapshot.v2', 'snailfish.accept.v2')";
 
 /// The snapshot reserve of 14.6 for a snapshot size limit ([CMP-18]).
 #[must_use]
@@ -61,7 +61,7 @@ pub(super) fn compaction_state(c: &Connection, staged: bool) -> Result<Compactio
         for t in tables {
             let v: Option<i64> = c.query_row(
                 &format!(
-                    "SELECT MAX(position) FROM {t} WHERE payload_type = 'snailfish.change.v1'
+                    "SELECT MAX(position) FROM {t} WHERE payload_type = 'snailfish.change.v2'
                      AND position >= ?1 AND position < ?2"
                 ),
                 params![to_i64(*start)?, end],
@@ -94,7 +94,7 @@ pub(super) fn compact(tx: &Connection) -> Result<u64, StoreError> {
     if f == 0 {
         return Ok(0);
     }
-    let covered = "envelope != '' AND ((payload_type = 'snailfish.change.v1' AND position <= ?1)
+    let covered = "envelope != '' AND ((payload_type = 'snailfish.change.v2' AND position <= ?1)
                    OR position IN (SELECT value FROM json_each(?2)))";
     let snaps = serde_json::to_string(&c.covered_snapshots()).map_err(corrupt)?;
     let f = to_i64(f)?;

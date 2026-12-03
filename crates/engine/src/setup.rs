@@ -5,13 +5,13 @@
 
 use std::path::Path;
 
+use snailfish_protocol::composite::SecretKey;
 use snailfish_protocol::encoding::encode_id;
 use snailfish_protocol::envelope;
 use snailfish_protocol::hash::digest0;
 use snailfish_protocol::keys::{self, SEAL_PK_LEN};
 use snailfish_protocol::records::{Author, Device, KeySet, Keys, Position};
 use snailfish_protocol::recovery;
-use snailfish_protocol::sig::SecretKey;
 use snailfish_protocol::write;
 
 use crate::{DeviceKeys, EngineError, SpaceRef};
@@ -44,7 +44,7 @@ fn rand<const N: usize>() -> Result<[u8; N], EngineError> {
 }
 
 fn device_of(k: &DeviceKeys, name: &str) -> (Device, Box<[u8; SEAL_PK_LEN]>) {
-    let sign = SecretKey::from_seed(&k.sign_seed).public();
+    let sign = Box::new(SecretKey::from_bytes(&k.sign_seed).public());
     let seal = Box::new(keys::seal_public(&k.seal_seed));
     let id = keys::device_id(&sign, &seal);
     (
@@ -99,7 +99,7 @@ pub(crate) fn make_space(
     let secret: [u8; 16] = rand()?;
     let app_key: [u8; 32] = rand()?;
     let (r_sign_seed, r_seal_seed) = recovery::derive(&secret);
-    let r_sign = SecretKey::from_seed(&r_sign_seed);
+    let r_sign = SecretKey::from_bytes(&r_sign_seed);
     let r_seal = Box::new(keys::seal_public(&r_seal_seed));
     let rid = keys::recovery_id(&r_sign.public(), &r_seal);
     let (dev, dev_seal) = device_of(&first.keys, &first.name);
@@ -114,7 +114,7 @@ pub(crate) fn make_space(
         digest: digest0(&log),
     };
     let recovery_keys = Keys {
-        sign: r_sign.public(),
+        sign: Box::new(r_sign.public()),
         seal: r_seal,
     };
     let payload = write::genesis(
@@ -130,8 +130,8 @@ pub(crate) fn make_space(
             keys: &sets,
         },
     );
-    let t = "snailfish.genesis.v1";
-    let sig = r_sign.sign_record(t, &payload);
+    let t = "snailfish.genesis.v2";
+    let sig = r_sign.sign_record(t, &payload)?;
     let genesis = envelope::write_json(t, &payload, &sig, &encode_id("r_", &rid));
     let envelopes = vec![genesis];
     Ok(SpaceSetup {

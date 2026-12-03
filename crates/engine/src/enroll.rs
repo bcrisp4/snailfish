@@ -12,6 +12,7 @@
 //! `specs/spacelog/` checks the grant and the [LOG-7] retry
 //! (`signGrant`, `resignReconfirmTest`, `retryChecksStateTest`).
 
+use snailfish_protocol::composite::SecretKey;
 use snailfish_protocol::encoding::{Hash32, encode_id};
 use snailfish_protocol::enroll::{self, Payload, Role, Transcript};
 use snailfish_protocol::envelope::{self, Envelope};
@@ -22,7 +23,6 @@ use snailfish_protocol::records::{
 };
 use snailfish_protocol::recovery;
 use snailfish_protocol::request::{self, Params, Target};
-use snailfish_protocol::sig::SecretKey;
 use snailfish_protocol::wire::{self, AppendResult};
 use snailfish_protocol::write;
 
@@ -138,18 +138,18 @@ pub(crate) fn sign_grant(
         sealed,
     };
     let base = e.base()?;
-    let t = "snailfish.grant.v1";
+    let t = "snailfish.grant.v2";
     let (author, key) = match signer {
         Signer::Device => (Author::Device(e.device_id), None),
         Signer::Recovery(secret) => {
             let (sign_seed, seal_seed) = recovery::derive(secret);
-            let k = SecretKey::from_seed(&sign_seed);
+            let k = SecretKey::from_bytes(&sign_seed);
             let rid = keys::recovery_id(&k.public(), &keys::seal_public(&seal_seed));
             (Author::Recovery(rid), Some(k))
         }
     };
     let payload = write::grant(&e.log_id, &author, &base, device, &set);
-    let sig = key.as_ref().unwrap_or(&e.sign).sign_record(t, &payload);
+    let sig = key.as_ref().unwrap_or(&e.sign).sign_record(t, &payload)?;
     let keyid = match author {
         Author::Device(id) => encode_id("d_", &id),
         Author::Recovery(id) => encode_id("r_", &id),
@@ -377,7 +377,7 @@ impl TrustedEnrollment {
         if let Some(secret) = &recovery {
             let (sign, seal) = recovery::derive(secret);
             let rid = keys::recovery_id(
-                &SecretKey::from_seed(&sign).public(),
+                &SecretKey::from_bytes(&sign).public(),
                 &keys::seal_public(&seal),
             );
             if engine.recovery_id()? != Some(rid) {
@@ -534,7 +534,7 @@ fn signed(
         query: "",
     };
     let mut headers = json_headers(&body);
-    for (name, value) in request::sign(&engine.sign, &t, &body, &p).pairs() {
+    for (name, value) in request::sign(&engine.sign, &t, &body, &p)?.pairs() {
         headers.push(header(name, value));
     }
     Ok(Request {
@@ -645,9 +645,9 @@ impl TrustedEnrollment {
 /// The checkpoint at the verified head and the tenant handle ([ENR-8]).
 fn done_body(engine: &Engine) -> Result<Vec<u8>, EngineError> {
     let at = engine.base()?;
-    let t = "snailfish.checkpoint.v1";
+    let t = "snailfish.checkpoint.v2";
     let payload = write::checkpoint(&engine.log_id, &engine.device_id, &at);
-    let sig = engine.sign.sign_record(t, &payload);
+    let sig = engine.sign.sign_record(t, &payload)?;
     let cp = envelope::write_json(t, &payload, &sig, &engine.device_id());
     Ok(mailbox::done_body(&engine.space.tenant, &cp))
 }
@@ -761,7 +761,7 @@ impl TrustedEnrollment {
                 self.new_device = Some(d.clone());
                 let c = enroll::commitment(&self.session, &engine.device_id, &d.id, &self.t_nonce);
                 let keys = Keys {
-                    sign: engine.sign.public(),
+                    sign: Box::new(engine.sign.public()),
                     seal: Box::new(keys::seal_public(&engine.seal_seed)),
                 };
                 self.write(
@@ -942,12 +942,12 @@ impl NewEnrollment {
             ));
         }
         let mut relay_url = crate::relay_base(relay_url)?;
-        let sign = SecretKey::from_seed(&keys.sign_seed);
+        let sign = SecretKey::from_bytes(&keys.sign_seed);
         let seal = Box::new(keys::seal_public(&keys.seal_seed));
         let device = Device {
             id: keys::device_id(&sign.public(), &seal),
             keys: Keys {
-                sign: sign.public(),
+                sign: Box::new(sign.public()),
                 seal,
             },
             name: name.to_owned(),
@@ -1043,10 +1043,10 @@ impl NewEnrollment {
                 .ok_or(EngineError::UnexpectedResponse)?;
             let t_id = keys::device_id(&keys.sign, &keys.seal);
             let t_nonce = self.t_nonce.ok_or(EngineError::UnexpectedResponse)?;
-            let tp = "snailfish.confirm.v1";
+            let tp = "snailfish.confirm.v2";
             let payload =
                 write::confirm(&self.session, &t_id, &self.device, &t_nonce, &self.n_nonce);
-            let sig = self.sign.sign_record(tp, &payload);
+            let sig = self.sign.sign_record(tp, &payload)?;
             let env = envelope::write_json(tp, &payload, &sig, &encode_id("d_", &self.device.id));
             self.pending = Some(mailbox::confirm_body(&env));
             self.step = NStep::Done;

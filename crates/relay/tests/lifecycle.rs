@@ -37,7 +37,12 @@ fn statement(fx: &Fx, signer: &str, head: Position, expires: u64) -> String {
         Author::Device(id)
     };
     let p = write::delete(&fx.log_id(), &author, &head, expires);
-    write_json(DELETE_TYPE, &p, &sk.sign_record(DELETE_TYPE, &p), &text)
+    write_json(
+        DELETE_TYPE,
+        &p,
+        &sk.sign_record(DELETE_TYPE, &p).unwrap(),
+        &text,
+    )
 }
 
 fn now(fx: &Fx) -> u64 {
@@ -581,7 +586,7 @@ fn deletion_and_import_check_the_digest_first() {
     assert_eq!((r.status, error_code(&r).as_str()), (400, "bad_digest"));
     // 10.13 start step 6: position 1 must be a genesis envelope, not a stub.
     let stub = OutEntry::Stub(snailfish_protocol::wire::Stub {
-        payload_type: "snailfish.snapshot.v1".into(),
+        payload_type: "snailfish.snapshot.v2".into(),
         change_id: None,
         hash: [1; 32],
     });

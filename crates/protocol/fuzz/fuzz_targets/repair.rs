@@ -22,7 +22,7 @@ fn check_entries(entries: &[(u64, RepairItem)]) {
                 if let Ok(st) = snailfish_protocol::repair::stub_entry(&view, 1, s) {
                     assert_eq!(
                         st.change_id.is_some(),
-                        st.payload_type == "snailfish.change.v1"
+                        st.payload_type == "snailfish.change.v2"
                     );
                     let body = format!(
                         r#"{{"session":"00000000000000000000000000000000","entries":[{{"position":1,"stub":{}}}]}}"#,

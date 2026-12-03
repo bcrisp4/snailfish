@@ -53,6 +53,10 @@ actor SyncDevice {
     /// The number of own changes that the last fork recovery put in the app
     /// outbox ([FRK-8]).
     private(set) var recovered: Int?
+    /// True after startup deleted the sync state of release 0.2 (protocol
+    /// level 1). The 0.3 engine refuses it, and the user turns on sync again
+    /// (S1) or joins from another device ([FRK-6]).
+    private(set) var level1Removed = false
 
     init(
         root: URL, keyStore: KeyStore, deleteKeys: @escaping (String) throws -> Void,
@@ -71,9 +75,18 @@ actor SyncDevice {
             try Self.excludeFromBackup(spaceFile)
             space = sp
             if !rejoining || FileManager.default.fileExists(atPath: rejoinedFile.path) {
-                let e = try Engine.open(dataDir: engineDir.path, space: sp, keyStore: keyStore)
-                engine = e
-                store.deviceID = try e.deviceId()
+                do {
+                    let e = try Engine.open(dataDir: engineDir.path, space: sp, keyStore: keyStore)
+                    engine = e
+                    store.deviceID = try e.deviceId()
+                } catch SnailfishError.RecreateRequired {
+                    // docs/designs/pq-signatures.md "Rollout": the engine does
+                    // not convert a state file or key item of release 0.2.
+                    // The app keeps its tasks, and the next `turnOnSync`
+                    // writes their outbox rows again.
+                    try removeSyncState(account: sp.logId)
+                    level1Removed = true
+                }
             }
         }
         try excludeEngineFromBackup()
@@ -298,7 +311,11 @@ actor SyncDevice {
     }
 
     func statusText() throws -> String {
-        guard let engine else { return rejoinWaits ? "stopped: fork (join again from the source)" : "sync off" }
+        guard let engine else {
+            if rejoinWaits { return "stopped: fork (join again from the source)" }
+            if level1Removed { return "sync off: the sync data of release 0.2 was deleted. Turn on sync, or join from another device" }
+            return "sync off"
+        }
         let s = try engine.status()
         var text = Snailfish.statusText(status: s)
         switch s {
@@ -471,12 +488,19 @@ actor SyncDevice {
         let account = space?.logId
         engine = nil
         space = nil
-        // `space.json` goes first and the keys last: a failure part way
-        // must not leave a `space.json` with no keys.
+        try removeSyncState(account: account)
+    }
+
+    /// Delete `space.json`, the engine state and the key item of `account`.
+    /// `space.json` goes first and the keys last: a failure part way must
+    /// not leave a `space.json` with no keys.
+    private func removeSyncState(account: String?) throws {
         do {
             try FileManager.default.removeItem(at: spaceFile)
         } catch let e as CocoaError where e.code == .fileNoSuchFile {}
-        try FileManager.default.removeItem(at: engineDir)
+        do {
+            try FileManager.default.removeItem(at: engineDir)
+        } catch let e as CocoaError where e.code == .fileNoSuchFile {}
         try excludeEngineFromBackup()
         if let account { try deleteKeys(account) }
     }

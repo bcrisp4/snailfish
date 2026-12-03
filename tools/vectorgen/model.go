@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"crypto/hkdf"
 	"crypto/hpke"
 	"crypto/sha256"
@@ -28,8 +27,8 @@ func testSeed(name, purpose string) []byte {
 type party struct {
 	name               string
 	secret             []byte // recovery keys only
-	signSeed, sealSeed []byte
-	signPriv           ed25519.PrivateKey
+	signSeed, sealSeed []byte // signSeed is the 64-byte composite sign_sk: mldsa_seed || ed_seed (7.4)
+	signKey            *compositeKey
 	signPk, sealPk     []byte
 	id                 []byte
 	idText             string
@@ -48,37 +47,48 @@ func sealPublic(sealSeed []byte) ([]byte, error) {
 
 func newParty(name string, recovery bool, secret []byte) (*party, error) {
 	p := &party{name: name, isRecovery: recovery, secret: secret}
+	var mldsaSeed, edSeed []byte
 	if recovery {
-		prk, err := hkdf.Extract(sha256.New, secret, s("snailfish.recovery.v1"))
+		prk, err := hkdf.Extract(sha256.New, secret, s("snailfish.recovery.v2"))
 		if err != nil {
 			return nil, err
 		}
-		if p.signSeed, err = hkdf.Expand(sha256.New, prk, "snailfish.recovery.sign.v1", 32); err != nil {
+		if mldsaSeed, err = hkdf.Expand(sha256.New, prk, "snailfish.recovery.sign-mldsa65.v2", 32); err != nil {
 			return nil, err
 		}
-		if p.sealSeed, err = hkdf.Expand(sha256.New, prk, "snailfish.recovery.seal.v1", 32); err != nil {
+		if edSeed, err = hkdf.Expand(sha256.New, prk, "snailfish.recovery.sign-ed25519.v2", 32); err != nil {
+			return nil, err
+		}
+		if p.sealSeed, err = hkdf.Expand(sha256.New, prk, "snailfish.recovery.seal.v2", 32); err != nil {
 			return nil, err
 		}
 	} else {
-		p.signSeed, p.sealSeed = testSeed(name, "sign"), testSeed(name, "seal")
+		mldsaSeed, edSeed = testSeed(name, "sign-mldsa65"), testSeed(name, "sign-ed25519")
+		p.sealSeed = testSeed(name, "seal")
 	}
-	p.signPriv = ed25519.NewKeyFromSeed(p.signSeed)
-	p.signPk = p.signPriv.Public().(ed25519.PublicKey)
 	var err error
+	if p.signKey, err = compositeKeyFromSeeds(name, mldsaSeed, edSeed); err != nil {
+		return nil, err
+	}
+	p.signSeed = cat(mldsaSeed, edSeed)
+	p.signPk = p.signKey.public()
 	if p.sealPk, err = sealPublic(p.sealSeed); err != nil {
 		return nil, err
 	}
 	if len(p.sealPk) != 1216 {
 		return nil, fmt.Errorf("seal pk has %d bytes", len(p.sealPk))
 	}
-	label, prefix := "snailfish.device-id.v1", "d_"
+	label, prefix := "snailfish.device-id.v2", "d_"
 	if recovery {
-		label, prefix = "snailfish.recovery-id.v1", "r_"
+		label, prefix = "snailfish.recovery-id.v2", "r_"
 	}
 	p.id = sha(frame(s(label), p.signPk, p.sealPk))
 	p.idText = prefix + hx(p.id)
 	return p, nil
 }
+
+// sign is the deterministic composite signature of p over msg (7.4).
+func (p *party) sign(msg []byte) []byte { return p.signKey.mustSign(msg) }
 
 func newRecoveryFromLabel(name string) (*party, error) {
 	return newParty(name, true, testSeed(name, "recovery-secret")[:16])
@@ -298,3 +308,5 @@ func entryHash(ptype string, changeID, rh []byte) []byte {
 func digestN(prev []byte, n int, eh []byte) []byte {
 	return sha(frame(s("snailfish.log-digest.v1"), prev, u64(uint64(n)), eh))
 }
+
+func cat(parts ...[]byte) []byte { return bytes.Join(parts, nil) }

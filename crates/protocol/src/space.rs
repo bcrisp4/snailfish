@@ -11,34 +11,40 @@
 //! [`SpaceView`], for example from SQLite.
 
 use crate::compaction::{self, Compaction};
+use crate::composite::{PkBytes, PublicKey};
 use crate::encoding::Hash32;
 use crate::envelope::Envelope;
 use crate::hash::{digest_next, digest0, entry_hash};
 use crate::records::{self, Author, Body, Record};
-use crate::sig::PublicKey;
 
 /// The protocol levels that a verifier knows (`PROTOCOL.md` 6.2, [VER-6]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Levels {
+    /// The lowest level. Each level below it is retired and holds nothing.
+    pub min: u64,
     /// The highest level.
     pub max: u64,
-    /// Each record type that a level after 1 drops, with the first level
-    /// without it. Level 1 holds every `v1` type.
+    /// Each record type that a level after [`Levels::min`] drops, with the
+    /// first level without it. Level [`Levels::min`] holds each type of
+    /// [`records::RECORD_TYPES`].
     pub retired: &'static [(&'static str, u64)],
 }
 
 impl Levels {
-    /// The levels of this crate: level 1 only.
+    /// The levels of this crate: level 2 only. Level 1, the Ed25519 formats
+    /// of release 0.2, is retired with no migration (`PROTOCOL.md` 6.2).
     pub const CURRENT: Self = Self {
-        max: 1,
+        min: 2,
+        max: 2,
         retired: &[],
     };
 
     /// True if the set of `level` holds `payload_type` ([VER-9]). A level
-    /// above [`Levels::max`] holds nothing, because its set is unknown.
+    /// outside [`Levels::min`] to [`Levels::max`] holds nothing: a lower
+    /// level is retired, and the set of a higher level is unknown.
     #[must_use]
     pub fn holds(&self, level: u64, payload_type: &str) -> bool {
-        (1..=self.max).contains(&level)
+        (self.min..=self.max).contains(&level)
             && records::RECORD_TYPES.contains(&payload_type)
             && !self
                 .retired
@@ -56,7 +62,7 @@ pub trait SpaceView {
     /// The log digest at a position from 0 to [`SpaceView::head`].
     fn digest_at(&self, position: u64) -> Option<Hash32>;
     /// The Ed25519 public key of an active device ([LOG-8]).
-    fn device_key(&self, id: &Hash32) -> Option<[u8; 32]>;
+    fn device_key(&self, id: &Hash32) -> Option<Box<PkBytes>>;
     /// The active devices, in ID order.
     fn active_devices(&self) -> Vec<Hash32>;
     /// True if an epoch record removed the device.
@@ -65,7 +71,7 @@ pub trait SpaceView {
     fn device_level(&self, id: &Hash32) -> Option<u64>;
     /// The Ed25519 public key of the recovery ID `id`, if `id` is the
     /// current recovery ID of the space (`PROTOCOL.md` 10.2).
-    fn recovery_key(&self, id: &Hash32) -> Option<[u8; 32]>;
+    fn recovery_key(&self, id: &Hash32) -> Option<Box<PkBytes>>;
     /// True if `id` is the current recovery ID or a recovery ID that a
     /// recovery record replaced.
     fn recovery_known(&self, id: &Hash32) -> bool;
@@ -176,7 +182,7 @@ pub struct Accepted {
     pub digest: Hash32,
     /// The device that a genesis or grant record makes active, with its
     /// Ed25519 key.
-    pub new_device: Option<(Hash32, [u8; 32])>,
+    pub new_device: Option<(Hash32, Box<PkBytes>)>,
 }
 
 /// The result of one append check.
@@ -331,8 +337,8 @@ fn judge(
         }
         Author::Recovery(rid) => view.recovery_key(&rid).ok_or(Refusal::NotActive)?,
     };
-    PublicKey::from_bytes(&key)
-        .and_then(|k| k.verify_record(&env.payload_type, &env.payload, &env.sig))
+    PublicKey::from_bytes(&key[..])
+        .and_then(|k| k.verify_record(&env.payload_type, &env.payload, &env.sig[..]))
         .map_err(invalid)?;
     let head = view.head();
     if !base_in_range(record.base.position, head)
@@ -358,7 +364,7 @@ fn judge(
     }
     state_rule(view, &record)?;
     let new_device = match &record.body {
-        Body::Grant { device, .. } => Some((device.id, device.keys.sign)),
+        Body::Grant { device, .. } => Some((device.id, device.keys.sign.clone())),
         _ => None,
     };
     let position = head.checked_add(1).ok_or(Refusal::BadBase)?;
@@ -524,12 +530,15 @@ pub fn check_genesis(
     log_id: &[u8; 16],
     signer: Option<&Hash32>,
 ) -> Result<Accepted, Refusal> {
-    if env.payload_type != "snailfish.genesis.v1" {
+    if env.payload_type != "snailfish.genesis.v2" {
         return Err(invalid("the first record must be a genesis record"));
     }
     let record = records::parse_payload(&env.payload_type, &env.payload).map_err(invalid)?;
     let Body::Genesis {
-        recovery, device, ..
+        recovery,
+        device,
+        level,
+        ..
     } = &record.body
     else {
         return Err(invalid("the first record must be a genesis record"));
@@ -537,8 +546,20 @@ pub fn check_genesis(
     if &record.log != log_id {
         return Err(invalid("log: the record names another log"));
     }
-    PublicKey::from_bytes(&recovery.sign)
-        .and_then(|k| k.verify_record(&env.payload_type, &env.payload, &env.sig))
+    // PROTOCOL.md 10.5: a space starts at a level that this crate knows. A
+    // level 1 space of release 0.2 has Ed25519 records only.
+    if !Levels::CURRENT.holds(*level, &env.payload_type) {
+        return Err(invalid("level: the genesis level is not a known level"));
+    }
+    // [VER-7]: the first device must support the write level, as a grant
+    // must ([VER-8]).
+    if device.level < *level {
+        return Err(invalid(
+            "genesis: the device level is below the write level",
+        ));
+    }
+    PublicKey::from_bytes(&recovery.sign[..])
+        .and_then(|k| k.verify_record(&env.payload_type, &env.payload, &env.sig[..]))
         .map_err(invalid)?;
     if signer.is_some_and(|s| s != &device.id) {
         return Err(Refusal::NotAuthor);
@@ -549,7 +570,7 @@ pub fn check_genesis(
         1,
         &entry_hash(&env.payload_type, None, &record_hash),
     );
-    let new_device = Some((device.id, device.keys.sign));
+    let new_device = Some((device.id, device.keys.sign.clone()));
     Ok(Accepted {
         record,
         position: 1,
@@ -570,11 +591,11 @@ pub fn genesis_level(record: &Record) -> Option<u64> {
 
 /// The recovery ID and the Ed25519 key of a genesis record.
 #[must_use]
-pub fn genesis_recovery(record: &Record) -> Option<(Hash32, [u8; 32])> {
+pub fn genesis_recovery(record: &Record) -> Option<(Hash32, Box<PkBytes>)> {
     match &record.body {
         Body::Genesis { recovery, .. } => Some((
             crate::keys::recovery_id(&recovery.sign, &recovery.seal),
-            recovery.sign,
+            recovery.sign.clone(),
         )),
         _ => None,
     }
@@ -584,7 +605,7 @@ pub fn genesis_recovery(record: &Record) -> Option<(Hash32, [u8; 32])> {
 /// a [`SpaceView`] that keeps the envelope text. `None` if the text is not a
 /// genesis record.
 #[must_use]
-pub fn genesis_recovery_of(envelope_json: &str) -> Option<(Hash32, [u8; 32])> {
+pub fn genesis_recovery_of(envelope_json: &str) -> Option<(Hash32, Box<PkBytes>)> {
     let env = Envelope::parse(envelope_json.as_bytes()).ok()?;
     let record = records::parse_payload(&env.payload_type, &env.payload).ok()?;
     genesis_recovery(&record)
@@ -602,7 +623,7 @@ pub enum Effect {
         /// The device ID.
         id: Hash32,
         /// The Ed25519 public key.
-        sign: [u8; 32],
+        sign: Box<PkBytes>,
         /// The device level.
         level: u64,
     },
@@ -618,7 +639,7 @@ pub enum Effect {
         /// The new recovery ID.
         id: Hash32,
         /// Its Ed25519 public key.
-        sign: [u8; 32],
+        sign: Box<PkBytes>,
     },
     /// A device record sets the level of its author.
     DeviceLevel {
@@ -637,7 +658,7 @@ pub fn effect(record: &Record) -> Effect {
     match &record.body {
         Body::Genesis { device, .. } | Body::Grant { device, .. } => Effect::Device {
             id: device.id,
-            sign: device.keys.sign,
+            sign: device.keys.sign.clone(),
             level: device.level,
         },
         Body::Epoch { epoch, removed, .. } => Effect::Epoch {
@@ -646,7 +667,7 @@ pub fn effect(record: &Record) -> Effect {
         },
         Body::Recovery { recovery, .. } => Effect::Recovery {
             id: crate::keys::recovery_id(&recovery.sign, &recovery.seal),
-            sign: recovery.sign,
+            sign: recovery.sign.clone(),
         },
         Body::Device { level } => Effect::DeviceLevel {
             id: *record.author.id(),
@@ -663,7 +684,7 @@ pub fn effect(record: &Record) -> Effect {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
     /// The active devices and their Ed25519 keys.
-    pub devices: std::collections::BTreeMap<Hash32, [u8; 32]>,
+    pub devices: std::collections::BTreeMap<Hash32, Box<PkBytes>>,
     /// The devices that an epoch record removed.
     pub removed: std::collections::BTreeSet<Hash32>,
     /// The device level of each active or removed device.
@@ -673,7 +694,7 @@ pub struct State {
     /// The current epoch. 0 before the genesis record.
     pub epoch: u64,
     /// The current recovery ID and its Ed25519 key.
-    pub recovery: Option<(Hash32, [u8; 32])>,
+    pub recovery: Option<(Hash32, Box<PkBytes>)>,
     /// The recovery IDs that a recovery record replaced.
     pub retired: std::collections::BTreeSet<Hash32>,
 }
@@ -729,14 +750,17 @@ impl State {
 
     /// See [`SpaceView::device_key`].
     #[must_use]
-    pub fn device_key(&self, id: &Hash32) -> Option<[u8; 32]> {
-        self.devices.get(id).copied()
+    pub fn device_key(&self, id: &Hash32) -> Option<Box<PkBytes>> {
+        self.devices.get(id).cloned()
     }
 
     /// See [`SpaceView::recovery_key`].
     #[must_use]
-    pub fn recovery_key(&self, id: &Hash32) -> Option<[u8; 32]> {
-        self.recovery.filter(|(r, _)| r == id).map(|(_, k)| k)
+    pub fn recovery_key(&self, id: &Hash32) -> Option<Box<PkBytes>> {
+        self.recovery
+            .as_ref()
+            .filter(|(r, _)| r == id)
+            .map(|(_, k)| k.clone())
     }
 
     /// See [`SpaceView::recovery_known`].
@@ -885,7 +909,7 @@ impl SpaceView for MemorySpace {
     fn last_security(&self) -> u64 {
         self.last_security
     }
-    fn device_key(&self, id: &Hash32) -> Option<[u8; 32]> {
+    fn device_key(&self, id: &Hash32) -> Option<Box<PkBytes>> {
         self.state.device_key(id)
     }
     fn active_devices(&self) -> Vec<Hash32> {
@@ -897,7 +921,7 @@ impl SpaceView for MemorySpace {
     fn device_level(&self, id: &Hash32) -> Option<u64> {
         self.state.device_levels.get(id).copied()
     }
-    fn recovery_key(&self, id: &Hash32) -> Option<[u8; 32]> {
+    fn recovery_key(&self, id: &Hash32) -> Option<Box<PkBytes>> {
         self.state.recovery_key(id)
     }
     fn recovery_known(&self, id: &Hash32) -> bool {
@@ -1000,12 +1024,17 @@ impl<V: SpaceView> SpaceView for Overlay<'_, V> {
             .map(Staged::digest)
             .or_else(|| self.inner.digest_at(position))
     }
-    fn device_key(&self, id: &Hash32) -> Option<[u8; 32]> {
+    fn device_key(&self, id: &Hash32) -> Option<Box<PkBytes>> {
         if self.removed_here(id) {
             return None;
         }
         self.added()
-            .find_map(|a| a.new_device.filter(|(d, _)| d == id).map(|(_, k)| k))
+            .find_map(|a| {
+                a.new_device
+                    .as_ref()
+                    .filter(|(d, _)| d == id)
+                    .map(|(_, k)| k.clone())
+            })
             .or_else(|| self.inner.device_key(id))
     }
     fn active_devices(&self) -> Vec<Hash32> {
@@ -1042,7 +1071,7 @@ impl<V: SpaceView> SpaceView for Overlay<'_, V> {
             })
             .or_else(|| self.inner.device_level(id))
     }
-    fn recovery_key(&self, id: &Hash32) -> Option<[u8; 32]> {
+    fn recovery_key(&self, id: &Hash32) -> Option<Box<PkBytes>> {
         match self.effects().rev().find_map(|e| match e {
             Effect::Recovery { id, sign } => Some((id, sign)),
             _ => None,
@@ -1099,7 +1128,7 @@ impl<V: SpaceView> SpaceView for Overlay<'_, V> {
                 matches!(a.record.body, Body::Snapshot { .. }).then_some(a.record_hash)
             }
             Some(Staged::Stub(st)) => {
-                (st.payload_type == "snailfish.snapshot.v1").then_some(st.record_hash)
+                (st.payload_type == "snailfish.snapshot.v2").then_some(st.record_hash)
             }
             None => self.inner.snapshot_hash(position),
         }
@@ -1204,14 +1233,14 @@ mod tests {
             prop_assert_eq!(raise_ok(level, write, lowest), level > write && lowest >= level);
         }
 
-        /// [VER-6] [VER-9]: a level holds a known type only from level 1 to
+        /// [VER-6] [VER-9]: a level holds a known type only from the lowest level to
         /// the highest level, and not from the level that drops it.
         #[test]
-        fn levels_hold(level in 0u64..5, max in 0u64..5, i in 0usize..9) {
+        fn levels_hold(level in 0u64..6, min in 0u64..4, max in 0u64..6, i in 0usize..9) {
             let t = records::RECORD_TYPES[i];
-            let l = Levels { max, retired: &[("snailfish.device.v1", 3)] };
-            let dropped = t == "snailfish.device.v1" && level >= 3;
-            prop_assert_eq!(l.holds(level, t), (1..=max).contains(&level) && !dropped);
+            let l = Levels { min, max, retired: &[("snailfish.device.v2", 3)] };
+            let dropped = t == "snailfish.device.v2" && level >= 3;
+            prop_assert_eq!(l.holds(level, t), level >= min && level <= max && !dropped);
             prop_assert!(!l.holds(level, "snailfish.unknown.v1"));
         }
 

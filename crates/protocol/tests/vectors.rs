@@ -3,8 +3,9 @@
 //! The Go generator in `tools/vectorgen` makes `protocol.json`,
 //! `strict-json.json` and `recovery-key.json` from `PROTOCOL.md` alone, so
 //! these tests compare this crate with a second implementation. The files in
-//! `vectors/third_party/` come from C2SP CCTV, RFC 9180,
-//! `draft-ietf-hpke-pq` and NIST ACVP.
+//! `vectors/third_party/` come from RFC 9180, `draft-ietf-hpke-pq` and NIST
+//! ACVP. The C2SP CCTV Ed25519 file runs in `src/sig.rs`, because the
+//! Ed25519 module is private to the crate ([WIR-10]).
 #![cfg(test)]
 
 use std::collections::BTreeMap;
@@ -21,7 +22,7 @@ use snailfish_protocol::keys::{
     recovery_id, seal_key_set_with_randomness, seal_public, snapshot_aad,
 };
 use snailfish_protocol::records::{self, Author, Body, Record, Statement};
-use snailfish_protocol::{composite, recovery, sig};
+use snailfish_protocol::{composite, recovery};
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -41,13 +42,17 @@ fn hex32(v: &Value) -> [u8; 32] {
     hex(v).try_into().unwrap()
 }
 
+fn hex64(v: &Value) -> [u8; 64] {
+    hex(v).try_into().unwrap()
+}
+
 fn s(v: &Value) -> &str {
     v.as_str().unwrap()
 }
 
 /// The signing and sealing secrets of each named party, by name and by ID.
 struct Parties {
-    sign_seed: BTreeMap<String, [u8; 32]>,
+    sign_seed: BTreeMap<String, [u8; 64]>,
     seal_seed_by_id: BTreeMap<[u8; 32], [u8; 32]>,
 }
 
@@ -57,9 +62,9 @@ fn parties(p: &Value) -> Parties {
         seal_seed_by_id: BTreeMap::new(),
     };
     for d in p["devices"].as_array().unwrap() {
-        let sign_seed = hex32(&d["sign_seed"]);
+        let sign_seed = hex64(&d["sign_seed"]);
         let seal_seed = hex32(&d["seal_seed"]);
-        let sign_pk = sig::SecretKey::from_seed(&sign_seed).public();
+        let sign_pk = composite::SecretKey::from_bytes(&sign_seed).public();
         let seal_pk = seal_public(&seal_seed);
         assert_eq!(sign_pk.to_vec(), hex(&d["sign_pk"]), "device {}", d["name"]);
         assert_eq!(seal_pk.to_vec(), hex(&d["seal_pk"]), "device {}", d["name"]);
@@ -73,9 +78,9 @@ fn parties(p: &Value) -> Parties {
         assert_eq!(recovery::display(&secret), s(&r["display"]));
         assert_eq!(recovery::parse(s(&r["display"])), Ok(secret));
         let (sign_seed, seal_seed) = recovery::derive(&secret);
-        assert_eq!(sign_seed, hex32(&r["sign_seed"]));
+        assert_eq!(sign_seed, hex64(&r["sign_seed"]));
         assert_eq!(seal_seed, hex32(&r["seal_seed"]));
-        let sign_pk = sig::SecretKey::from_seed(&sign_seed).public();
+        let sign_pk = composite::SecretKey::from_bytes(&sign_seed).public();
         let seal_pk = seal_public(&seal_seed);
         assert_eq!(sign_pk.to_vec(), hex(&r["sign_pk"]));
         assert_eq!(seal_pk.to_vec(), hex(&r["seal_pk"]));
@@ -116,14 +121,19 @@ fn verified_log(p: &Value, who: &Parties) -> Vec<Record> {
         assert_eq!(env.payload_type, s(&e["payload_type"]));
         assert_eq!(env.payload, s(&e["payload"]).as_bytes());
         assert_eq!(env.sig.to_vec(), hex(&e["sig"]));
-        let signer = sig::SecretKey::from_seed(&who.sign_seed[s(&e["signer"])]);
-        let pk = sig::PublicKey::from_bytes(&signer.public()).unwrap();
+        let signer = composite::SecretKey::from_bytes(&who.sign_seed[s(&e["signer"])]);
+        let pk = composite::PublicKey::from_bytes(&signer.public()).unwrap();
         assert_eq!(
-            pk.verify_record(&env.payload_type, &env.payload, &env.sig),
+            pk.verify_record(&env.payload_type, &env.payload, &env.sig[..]),
             Ok(()),
             "entry {n}"
         );
-        assert_eq!(signer.sign_record(&env.payload_type, &env.payload), env.sig);
+        assert_eq!(
+            signer
+                .sign_record_deterministic(&env.payload_type, &env.payload)
+                .unwrap(),
+            *env.sig
+        );
         let rec = records::parse_payload(&env.payload_type, &env.payload)
             .unwrap_or_else(|err| panic!("entry {n}: {err}"));
         assert_eq!(rec.log, log_id);
@@ -193,14 +203,14 @@ fn log_entries() {
     else {
         panic!("entry 11")
     };
-    let pk = sig::PublicKey::from_bytes(&recovery.sign).unwrap();
+    let pk = composite::PublicKey::from_bytes(&recovery.sign[..]).unwrap();
     let msg = frame(&[
         b"snailfish.recovery-proof.v1",
         &log_id,
-        &recovery.sign,
+        &recovery.sign[..],
         &recovery.seal[..],
     ]);
-    assert_eq!(pk.verify_raw(&msg, proof), Ok(()));
+    assert_eq!(pk.verify(&msg, &proof[..]), Ok(()));
 }
 
 #[test]
@@ -210,10 +220,10 @@ fn statements() {
     for st in p["statements"].as_array().unwrap() {
         let env = Envelope::parse(s(&st["envelope"]).as_bytes()).unwrap();
         assert_eq!(env.payload, s(&st["payload"]).as_bytes());
-        let signer = sig::SecretKey::from_seed(&who.sign_seed[s(&st["signer"])]);
-        let pk = sig::PublicKey::from_bytes(&signer.public()).unwrap();
+        let signer = composite::SecretKey::from_bytes(&who.sign_seed[s(&st["signer"])]);
+        let pk = composite::PublicKey::from_bytes(&signer.public()).unwrap();
         assert_eq!(
-            pk.verify_record(&env.payload_type, &env.payload, &env.sig),
+            pk.verify_record(&env.payload_type, &env.payload, &env.sig[..]),
             Ok(())
         );
         assert_eq!(env.record_hash().to_vec(), hex(&st["record_hash"]));
@@ -426,33 +436,6 @@ fn recovery_keys() {
     for c in v["invalid"].as_array().unwrap() {
         assert!(recovery::parse(s(&c["text"])).is_err(), "{}", c["name"]);
     }
-}
-
-/// All 914 C2SP CCTV Ed25519 vectors. `verify_strict` with the canonical key
-/// check accepts a vector only if its flags are a subset of the two
-/// low-order-component flags (`PROTOCOL.md` 7.1).
-#[test]
-fn cctv_ed25519() {
-    let v = load("third_party/cctv-ed25519.json");
-    let all = v.as_array().unwrap();
-    assert_eq!(all.len(), 914);
-    let mut accepted = 0;
-    for t in all {
-        let flags: Vec<&str> = t["flags"]
-            .as_array()
-            .map(|f| f.iter().map(s).collect())
-            .unwrap_or_default();
-        let expected = flags
-            .iter()
-            .all(|f| matches!(*f, "low_order_component_A" | "low_order_component_R"));
-        let key = hex32(&t["key"]);
-        let sig: [u8; 64] = hex(&t["sig"]).try_into().unwrap();
-        let ok = sig::PublicKey::from_bytes(&key)
-            .is_ok_and(|pk| pk.verify_raw(s(&t["msg"]).as_bytes(), &sig).is_ok());
-        assert_eq!(ok, expected, "vector {} flags {flags:?}", t["number"]);
-        accepted += usize::from(ok);
-    }
-    assert!(accepted > 0);
 }
 
 /// `PROTOCOL.md` 7.4 ([WIR-10]) against Go `crypto/mldsa` and

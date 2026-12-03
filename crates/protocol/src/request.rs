@@ -1,4 +1,5 @@
-//! RFC 9421 request signatures with Ed25519 (`PROTOCOL.md` section 8).
+//! RFC 9421 request signatures with the composite ML-DSA-65 and Ed25519
+//! signature (`PROTOCOL.md` section 8 and 7.4).
 //!
 //! This module accepts exactly one form of RFC 9421: one label, five
 //! components in a fixed order, and fixed parameters. It refuses each other
@@ -9,12 +10,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest as _, Sha256};
 
+use crate::composite::{PkBytes, PublicKey, SIG_LEN, SecretKey, SigBytes, SignError};
 use crate::encoding::{Hash32, decode_id, encode_id};
-use crate::sig::{PublicKey, SecretKey};
 
 /// The `tag` parameter. It separates request signatures from other uses of
 /// a device key.
-pub const TAG: &str = "snailfish.request.v1";
+pub const TAG: &str = "snailfish.request.v2";
+/// The `alg` parameter: the composite signature of `PROTOCOL.md` 7.4.
+pub const ALG: &str = "mldsa65-ed25519";
 /// The longest validity of one signature, in seconds (T5).
 pub const MAX_LIFETIME: u64 = 300;
 /// The most that `created` can be after the relay time, in seconds.
@@ -148,7 +151,7 @@ pub fn content_digest(body: &[u8]) -> String {
 #[must_use]
 pub fn params_line(p: &Params) -> String {
     format!(
-        r#"{COMPONENTS};created={};expires={};nonce="{}";keyid="{}";alg="ed25519";tag="{TAG}""#,
+        r#"{COMPONENTS};created={};expires={};nonce="{}";keyid="{}";alg="{ALG}";tag="{TAG}""#,
         p.created,
         p.expires,
         encode_id("", &p.nonce),
@@ -167,17 +170,50 @@ pub fn signature_base(t: &Target<'_>, content_digest: &str, params_line: &str) -
 
 /// Sign a request. The caller sets `created` from the corrected clock
 /// ([WIR-7]) and takes the nonce from the CSPRNG.
-#[must_use]
-pub fn sign(key: &SecretKey, t: &Target<'_>, body: &[u8], p: &Params) -> SignedHeaders {
+///
+/// # Errors
+///
+/// [`SignError`] if the CSPRNG fails.
+pub fn sign(
+    key: &SecretKey,
+    t: &Target<'_>,
+    body: &[u8],
+    p: &Params,
+) -> Result<SignedHeaders, SignError> {
+    sign_with(t, body, p, |m| key.sign(m))
+}
+
+/// Sign a request with the deterministic ML-DSA-65 mode, for the shared
+/// test vectors. A device must use [`sign`].
+///
+/// # Errors
+///
+/// [`SignError`] if ML-DSA-65 refuses the context.
+#[cfg(feature = "test-vectors")]
+pub fn sign_deterministic(
+    key: &SecretKey,
+    t: &Target<'_>,
+    body: &[u8],
+    p: &Params,
+) -> Result<SignedHeaders, SignError> {
+    sign_with(t, body, p, |m| key.sign_deterministic(m))
+}
+
+fn sign_with(
+    t: &Target<'_>,
+    body: &[u8],
+    p: &Params,
+    sign: impl FnOnce(&[u8]) -> Result<SigBytes, SignError>,
+) -> Result<SignedHeaders, SignError> {
     let digest = content_digest(body);
     let line = params_line(p);
-    let sig = key.sign_raw(signature_base(t, &digest, &line).as_bytes());
-    SignedHeaders {
+    let sig = sign(signature_base(t, &digest, &line).as_bytes())?;
+    Ok(SignedHeaders {
         content_digest: digest,
         signature_input: format!("sf={line}"),
         signature: format!("sf=:{}:", STANDARD.encode(sig)),
         authority: t.authority.to_owned(),
-    }
+    })
 }
 
 /// Parse a decimal parameter: an integer from 1 to 2^53 - 1 with no leading
@@ -229,7 +265,7 @@ pub fn parse_signature_input(value: &str) -> Result<(Params, &str), RequestError
     let (nonce, rest) = until(rest, '"')?;
     let rest = take(rest, ";keyid=\"")?;
     let (keyid, rest) = until(rest, '"')?;
-    if rest != format!(r#";alg="ed25519";tag="{TAG}""#) {
+    if rest != format!(r#";alg="{ALG}";tag="{TAG}""#) {
         return Err(RequestError::BadSignature(
             "signature-input is not in the form of 8.2",
         ));
@@ -279,22 +315,28 @@ pub fn window_ok(created: u64, expires: u64, now: u64) -> bool {
 }
 
 /// Decode `prefix` `:` base64 `:` with exactly `N` bytes.
-fn colon_b64<const N: usize>(value: &str, prefix: &str) -> Option<[u8; N]> {
+fn colon_b64<const N: usize>(value: &str, prefix: &str) -> Option<Box<[u8; N]>> {
     let inner = value
         .strip_prefix(prefix)?
         .strip_prefix(':')?
         .strip_suffix(':')?;
-    STANDARD.decode(inner).ok()?.try_into().ok()
+    STANDARD
+        .decode(inner)
+        .ok()?
+        .into_boxed_slice()
+        .try_into()
+        .ok()
 }
 
-/// Parse a `signature` header value: `sf=:` base64 of 64 bytes `:`.
+/// Parse a `signature` header value: `sf=:` base64 of the 3,373-byte
+/// composite signature `:`.
 ///
 /// # Errors
 ///
 /// [`RequestError::BadSignature`].
-pub fn parse_signature(value: &str) -> Result<[u8; 64], RequestError> {
-    colon_b64::<64>(value, "sf=").ok_or(RequestError::BadSignature(
-        "signature is not sf=: base64 of 64 bytes :",
+pub fn parse_signature(value: &str) -> Result<Box<SigBytes>, RequestError> {
+    colon_b64::<SIG_LEN>(value, "sf=").ok_or(RequestError::BadSignature(
+        "signature is not sf=: base64 of 3373 bytes :",
     ))
 }
 
@@ -343,7 +385,7 @@ pub fn check(
     target: &Target<'_>,
     body: &[u8],
     now: u64,
-    signer_key: impl Fn(&Hash32, bool) -> Result<[u8; 32], RequestError>,
+    signer_key: impl Fn(&Hash32, bool) -> Result<Box<PkBytes>, RequestError>,
 ) -> Result<Verified, RequestError> {
     if let Some(a) = one(headers, AUTHORITY_HEADER)?
         && a != target.authority
@@ -369,8 +411,8 @@ pub fn check(
     }
     let pk = signer_key(&params.keyid, params.recovery)?;
     let base = signature_base(target, digest_value, line);
-    PublicKey::from_bytes(&pk)
-        .and_then(|k| k.verify_raw(base.as_bytes(), &sig))
+    PublicKey::from_bytes(&pk[..])
+        .and_then(|k| k.verify(base.as_bytes(), &sig[..]))
         .map_err(|_| RequestError::BadSignature("the signature does not verify"))?;
     Ok(Verified {
         keyid: params.keyid,
@@ -397,7 +439,7 @@ mod tests {
     const AUTH: &str = "sync.example.net";
 
     fn key() -> (SecretKey, Hash32) {
-        let sk = SecretKey::from_seed(&[7; 32]);
+        let sk = SecretKey::from_seeds(&[7; 32], &[8; 32]);
         (sk, [9; 32])
     }
 
@@ -423,6 +465,7 @@ mod tests {
     fn signed(t: &Target<'_>, body: &[u8], p: &Params) -> Vec<(String, String)> {
         let (sk, _) = key();
         sign(&sk, t, body, p)
+            .unwrap()
             .pairs()
             .iter()
             .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
@@ -436,10 +479,10 @@ mod tests {
         now: u64,
     ) -> Result<Verified, RequestError> {
         let pairs: Vec<(&str, &str)> = h.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
-        let pk = key().0.public();
+        let pk = Box::new(key().0.public());
         check(&pairs, t, body, now, |id, rec| {
             (id == &[9; 32] && !rec)
-                .then_some(pk)
+                .then(|| pk.clone())
                 .ok_or(RequestError::UnknownDevice)
         })
     }
@@ -459,7 +502,7 @@ mod tests {
             "\"@signature-params\": (\"@method\" \"@authority\" \"@path\" \"@query\" \"content-digest\")",
             ";created=1767225600;expires=1767225900;nonce=\"01010101010101010101010101010101\"",
             ";keyid=\"d_0909090909090909090909090909090909090909090909090909090909090909\"",
-            ";alg=\"ed25519\";tag=\"snailfish.request.v1\"",
+            ";alg=\"mldsa65-ed25519\";tag=\"snailfish.request.v2\"",
         );
         assert_eq!(base, want);
     }
@@ -563,8 +606,11 @@ mod tests {
                 "sf={}",
                 line.replace(r#""@path" "@query""#, r#""@query" "@path""#)
             ),
-            format!("sf={}", line.replace("ed25519", "rsa-pss-sha512")),
-            format!("sf={}", line.replace(TAG, "snailfish.request.v2")),
+            format!("sf={}", line.replace(ALG, "rsa-pss-sha512")),
+            // The parameters of release 0.2 (level 1): PROTOCOL.md 8.4.
+            format!("sf={}", line.replace(ALG, "ed25519")),
+            format!("sf={}", line.replace(TAG, "snailfish.request.v1")),
+            format!("sf={}", line.replace(TAG, "snailfish.request.v3")),
             format!("sf={line};x=1"),
             format!("sf={}", line.replace("created=1000", "created=01000")),
             format!("sf={}", line.replace("expires=1300", "expires=1301")),
@@ -604,16 +650,18 @@ mod tests {
 
     #[test]
     fn signature_header_form() {
-        let sig = [3u8; 64];
+        let sig = [3u8; SIG_LEN];
         let v = format!("sf=:{}:", STANDARD.encode(sig));
-        assert_eq!(parse_signature(&v), Ok(sig));
+        assert_eq!(parse_signature(&v), Ok(Box::new(sig)));
         let url = format!(
             "sf=:{}:",
-            base64::engine::general_purpose::URL_SAFE.encode([0xfb; 64])
+            base64::engine::general_purpose::URL_SAFE.encode([0xfb; SIG_LEN])
         );
         assert!(parse_signature(&url).is_err());
         assert!(parse_signature(&v.replace("sf=", "s=")).is_err());
-        assert!(parse_signature(&format!("sf=:{}:", STANDARD.encode([3u8; 63]))).is_err());
+        assert!(parse_signature(&format!("sf=:{}:", STANDARD.encode([3u8; SIG_LEN - 1]))).is_err());
+        // The 64-byte Ed25519 signature of release 0.2.
+        assert!(parse_signature(&format!("sf=:{}:", STANDARD.encode([3u8; 64]))).is_err());
     }
 
     #[test]

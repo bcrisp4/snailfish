@@ -155,7 +155,7 @@ def test_change_from_a_reaches_b(relay: Relay, tmp_path: Path) -> None:
     sb = MemStore()
     sf.install_enrollment(str(tmp_path / "b"), space, kb, joined, sb)
     b = sf.Engine.open(str(tmp_path / "b"), space, sb)
-    assert sb.items[setup.log_id][64:] == bytes(32)
+    assert sb.items[setup.log_id][96:] == bytes(32)
     cid = a.new_change_id()
     result = a.enqueue_many([sf.OutboxRow(change_id=cid, change_bytes=b"rename")])
     assert (result.stored, result.refused) == ([cid], [])
@@ -163,7 +163,7 @@ def test_change_from_a_reaches_b(relay: Relay, tmp_path: Path) -> None:
     assert a.outbox_len() == 0
     exchange(relay, b)
     assert b.status() == sf.Status.OK()
-    assert sb.items[setup.log_id][64:] == setup.app_key
+    assert sb.items[setup.log_id][96:] == setup.app_key
 
     got = b.changes_after(b.genesis_base(), 500)
     assert [(c.position, c.change_id, c.change_bytes) for c in got] == [

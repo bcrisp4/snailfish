@@ -9,12 +9,12 @@
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension as _, params};
+use snailfish_protocol::composite::SecretKey;
 use snailfish_protocol::encoding::{Hash32, decode_id, encode_id};
 use snailfish_protocol::envelope::{self, Envelope};
 use snailfish_protocol::keys;
 use snailfish_protocol::records::{Author, Body, Device, KeySet, Keys, Record, parse_payload};
 use snailfish_protocol::recovery;
-use snailfish_protocol::sig::SecretKey;
 use snailfish_protocol::wire::AppendResult;
 use snailfish_protocol::write;
 
@@ -57,7 +57,7 @@ impl RecoverySigner {
     pub(crate) fn new(text: &str, name: &str) -> Result<Self, EngineError> {
         let secret = recovery::parse(text).map_err(|e| EngineError::Invalid(e.to_string()))?;
         let (sign_seed, seal_seed) = recovery::derive(&secret);
-        let sign = SecretKey::from_seed(&sign_seed);
+        let sign = SecretKey::from_bytes(&sign_seed);
         let id = keys::recovery_id(&sign.public(), &keys::seal_public(&seal_seed));
         Ok(Self {
             id,
@@ -97,7 +97,7 @@ fn device_objects(db: &Connection) -> Result<BTreeMap<Hash32, Device>, EngineErr
     let rows: Vec<String> = {
         let mut st = db.prepare(
             "SELECT envelope FROM log
-             WHERE payload_type IN ('snailfish.genesis.v1', 'snailfish.grant.v1') ORDER BY position",
+             WHERE payload_type IN ('snailfish.genesis.v2', 'snailfish.grant.v2') ORDER BY position",
         )?;
         st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
     };
@@ -119,7 +119,7 @@ fn no_grant() -> EngineError {
 fn current_recovery_keys(db: &Connection) -> Result<Keys, EngineError> {
     let json: String = db.query_row(
         "SELECT envelope FROM log
-         WHERE payload_type IN ('snailfish.genesis.v1', 'snailfish.recovery.v1')
+         WHERE payload_type IN ('snailfish.genesis.v2', 'snailfish.recovery.v2')
          ORDER BY position DESC LIMIT 1",
         [],
         |r| r.get(0),
@@ -211,8 +211,8 @@ fn sign_epoch(e: &Engine, removed: &[Hash32]) -> Result<String, EngineError> {
             keys: &sets,
         },
     );
-    let t = "snailfish.epoch.v1";
-    let sig = e.sign.sign_record(t, &payload);
+    let t = "snailfish.epoch.v2";
+    let sig = e.sign.sign_record(t, &payload)?;
     Ok(envelope::write_json(t, &payload, &sig, &e.device_id()))
 }
 
@@ -413,7 +413,7 @@ pub(crate) fn recovery_keys(
     let rows: Vec<String> = {
         let mut st = db.prepare(
             "SELECT envelope FROM log WHERE payload_type IN
-             ('snailfish.genesis.v1', 'snailfish.epoch.v1', 'snailfish.recovery.v1') ORDER BY position",
+             ('snailfish.genesis.v2', 'snailfish.epoch.v2', 'snailfish.recovery.v2') ORDER BY position",
         )?;
         st.query_map([], |q| q.get(0))?.collect::<Result<_, _>>()?
     };
@@ -593,16 +593,16 @@ impl Engine {
             return Err(EngineError::Invalid("a removal waits".into()));
         }
         let new_keys = Keys {
-            sign: next.sign.public(),
+            sign: Box::new(next.sign.public()),
             seal: Box::new(keys::seal_public(&next.seal_seed)),
         };
         let (epochs, k) = sealed_keys(self)?;
         let set = seal(self, Author::Recovery(next.id), &new_keys, &epochs, &k)?;
-        let proof = next.sign.sign_raw(&recovery::proof_message(
+        let proof = next.sign.sign(&recovery::proof_message(
             &self.log_id,
             &new_keys.sign,
             &new_keys.seal[..],
-        ));
+        ))?;
         let payload = write::recovery(
             &self.log_id,
             &Author::Recovery(cur.id),
@@ -611,8 +611,8 @@ impl Engine {
             &proof,
             &set,
         );
-        let t = "snailfish.recovery.v1";
-        let sig = cur.sign.sign_record(t, &payload);
+        let t = "snailfish.recovery.v2";
+        let sig = cur.sign.sign_record(t, &payload)?;
         let env = envelope::write_json(t, &payload, &sig, &encode_id("r_", &cur.id));
         let tx = rusqlite::Transaction::new_unchecked(
             &self.db,
@@ -719,7 +719,7 @@ impl Engine {
         let device = Device {
             id: self.device_id,
             keys: Keys {
-                sign: self.sign.public(),
+                sign: Box::new(self.sign.public()),
                 seal: Box::new(keys::seal_public(&self.seal_seed)),
             },
             name: r.name.clone(),
@@ -739,8 +739,8 @@ impl Engine {
             &device,
             &set,
         );
-        let t = "snailfish.grant.v1";
-        let sig = r.sign.sign_record(t, &payload);
+        let t = "snailfish.grant.v2";
+        let sig = r.sign.sign_record(t, &payload)?;
         let env = envelope::write_json(t, &payload, &sig, &encode_id("r_", &r.id));
         state::put_grant(
             &self.db,

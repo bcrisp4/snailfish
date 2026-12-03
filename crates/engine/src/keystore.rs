@@ -5,8 +5,10 @@
 //! what to store and when. The host only reads and writes one secret item
 //! for each space, named by the log ID text.
 //!
-//! The item is 96 bytes: the signing seed, the X-Wing seed and the app key
-//! of epoch 1, 32 bytes each. The app key is all zero until the engine
+//! The item is 128 bytes: the 64-byte composite signing key, the 32-byte
+//! X-Wing seed and the 32-byte app key of epoch 1. An item of release 0.2
+//! is 96 bytes, with a 32-byte Ed25519 seed: the engine refuses it with
+//! [`EngineError::RecreateRequired`]. The app key is all zero until the engine
 //! has it: a new device opens it from its grant after the checkpoint check
 //! ([ENR-9]).
 
@@ -15,7 +17,9 @@ use std::sync::Arc;
 
 use crate::{DeviceKeys, Engine, EngineError, SpaceRef};
 
-const ITEM_LEN: usize = 96;
+const ITEM_LEN: usize = 128;
+/// The item length of release 0.2 (protocol level 1).
+const LEVEL_1_ITEM_LEN: usize = 96;
 
 /// The secret store of the host app.
 ///
@@ -43,9 +47,14 @@ fn encode(k: &DeviceKeys) -> Vec<u8> {
 }
 
 fn decode(b: &[u8]) -> Result<DeviceKeys, EngineError> {
+    if b.len() == LEVEL_1_ITEM_LEN {
+        return Err(EngineError::RecreateRequired {
+            cause: "key store item".into(),
+        });
+    }
     let bad =
         || EngineError::KeyStore(format!("the key item is {} bytes, not {ITEM_LEN}", b.len()));
-    let (sign_seed, rest) = b.split_first_chunk::<32>().ok_or_else(bad)?;
+    let (sign_seed, rest) = b.split_first_chunk::<64>().ok_or_else(bad)?;
     let (seal_seed, rest) = rest.split_first_chunk::<32>().ok_or_else(bad)?;
     let app_key: &[u8; 32] = rest.try_into().map_err(|_| bad())?;
     Ok(DeviceKeys {

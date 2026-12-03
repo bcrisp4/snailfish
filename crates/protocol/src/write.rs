@@ -4,6 +4,7 @@
 //! A reader must not depend on this form. The vector test
 //! `writer_gives_go_payload_bytes` checks it against the Go payloads.
 
+use crate::composite::SigBytes;
 use crate::encoding::{Hash32, encode_b64, encode_id};
 use crate::records::{Author, Device, KeySet, Keys, Position};
 
@@ -29,7 +30,7 @@ fn position(p: &Position) -> String {
 fn keys(k: &Keys) -> String {
     format!(
         r#""sign":"{}","seal":"{}""#,
-        encode_b64(&k.sign),
+        encode_b64(&k.sign[..]),
         encode_b64(&k.seal[..])
     )
 }
@@ -93,7 +94,7 @@ pub struct Genesis<'a> {
     pub keys: &'a [KeySet],
 }
 
-/// A `snailfish.genesis.v1` payload. The author is the recovery ID and the
+/// A `snailfish.genesis.v2` payload. The author is the recovery ID and the
 /// base is position 0 with `digest(0)`.
 #[must_use]
 pub fn genesis(log: &[u8; 16], author: &Author, base: &Position, g: &Genesis<'_>) -> Vec<u8> {
@@ -110,7 +111,7 @@ pub fn genesis(log: &[u8; 16], author: &Author, base: &Position, g: &Genesis<'_>
     .into_bytes()
 }
 
-/// A `snailfish.grant.v1` payload.
+/// A `snailfish.grant.v2` payload.
 #[must_use]
 pub fn grant(
     log: &[u8; 16],
@@ -151,7 +152,7 @@ pub struct Epoch<'a> {
     pub keys: &'a [KeySet],
 }
 
-/// A `snailfish.epoch.v1` payload.
+/// A `snailfish.epoch.v2` payload.
 #[must_use]
 pub fn epoch(log: &[u8; 16], author: &Author, base: &Position, e: &Epoch<'_>) -> Vec<u8> {
     format!(
@@ -166,14 +167,14 @@ pub fn epoch(log: &[u8; 16], author: &Author, base: &Position, e: &Epoch<'_>) ->
     .into_bytes()
 }
 
-/// A `snailfish.recovery.v1` payload. `author` is the current recovery ID.
+/// A `snailfish.recovery.v2` payload. `author` is the current recovery ID.
 #[must_use]
 pub fn recovery(
     log: &[u8; 16],
     author: &Author,
     base: &Position,
     new_keys: &Keys,
-    proof: &[u8; 64],
+    proof: &SigBytes,
     key_set: &KeySet,
 ) -> Vec<u8> {
     format!(
@@ -186,7 +187,7 @@ pub fn recovery(
     .into_bytes()
 }
 
-/// A `snailfish.device.v1` or `snailfish.level.v1` payload: the common
+/// A `snailfish.device.v2` or `snailfish.level.v2` payload: the common
 /// fields and `level`.
 #[must_use]
 pub fn level(log: &[u8; 16], author: &Hash32, base: &Position, level: u64) -> Vec<u8> {
@@ -198,7 +199,7 @@ pub fn level(log: &[u8; 16], author: &Hash32, base: &Position, level: u64) -> Ve
     .into_bytes()
 }
 
-/// A `snailfish.change.v1` payload.
+/// A `snailfish.change.v2` payload.
 #[must_use]
 pub fn change(
     log: &[u8; 16],
@@ -218,7 +219,7 @@ pub fn change(
     .into_bytes()
 }
 
-/// A `snailfish.snapshot.v1` payload (`PROTOCOL.md` 6.2, [CMP-3]).
+/// A `snailfish.snapshot.v2` payload (`PROTOCOL.md` 6.2, [CMP-3]).
 #[must_use]
 pub fn snapshot(
     log: &[u8; 16],
@@ -238,7 +239,7 @@ pub fn snapshot(
     .into_bytes()
 }
 
-/// A `snailfish.accept.v1` payload (`PROTOCOL.md` 6.2, [CMP-5]).
+/// A `snailfish.accept.v2` payload (`PROTOCOL.md` 6.2, [CMP-5]).
 #[must_use]
 pub fn accept(
     log: &[u8; 16],
@@ -258,7 +259,7 @@ pub fn accept(
     .into_bytes()
 }
 
-/// A `snailfish.checkpoint.v1` statement (`PROTOCOL.md` 6.3, [ENR-8]).
+/// A `snailfish.checkpoint.v2` statement (`PROTOCOL.md` 6.3, [ENR-8]).
 #[must_use]
 pub fn checkpoint(log: &[u8; 16], author: &Hash32, at: &Position) -> Vec<u8> {
     format!(
@@ -271,7 +272,7 @@ pub fn checkpoint(log: &[u8; 16], author: &Hash32, at: &Position) -> Vec<u8> {
     .into_bytes()
 }
 
-/// A `snailfish.delete.v1` statement (`PROTOCOL.md` 6.3 and 10.12, [LOG-13]).
+/// A `snailfish.delete.v2` statement (`PROTOCOL.md` 6.3 and 10.12, [LOG-13]).
 #[must_use]
 pub fn delete(log: &[u8; 16], author: &Author, head: &Position, expires: u64) -> Vec<u8> {
     format!(
@@ -283,7 +284,7 @@ pub fn delete(log: &[u8; 16], author: &Author, head: &Position, expires: u64) ->
     .into_bytes()
 }
 
-/// A `snailfish.confirm.v1` statement (`PROTOCOL.md` 6.3 and 11.2, [ENR-7]).
+/// A `snailfish.confirm.v2` statement (`PROTOCOL.md` 6.3 and 11.2, [ENR-7]).
 #[must_use]
 pub fn confirm(
     session: &[u8; 16],
@@ -326,7 +327,7 @@ mod tests {
         ) {
             let base = Position { position: pos, digest };
             let p = change(&log, &author, &base, epoch, &cid, &ct);
-            let r = parse_payload("snailfish.change.v1", &p).unwrap();
+            let r = parse_payload("snailfish.change.v2", &p).unwrap();
             prop_assert_eq!(r.log, log);
             prop_assert_eq!(r.author, Author::Device(author));
             prop_assert_eq!(r.base, base);
@@ -349,11 +350,11 @@ mod tests {
             let base = Position { position: pos, digest };
             let state = Position { position: sp, digest: hash };
             let p = snapshot(&log, &author, &base, epoch, &state, &ct);
-            let r = parse_payload("snailfish.snapshot.v1", &p).unwrap();
+            let r = parse_payload("snailfish.snapshot.v2", &p).unwrap();
             prop_assert_eq!((r.log, r.author, r.base), (log, Author::Device(author), base));
             prop_assert_eq!(r.body, Body::Snapshot { epoch, state, ciphertext: ct });
             let p = accept(&log, &author, &base, sp, &hash, &state);
-            let r = parse_payload("snailfish.accept.v1", &p).unwrap();
+            let r = parse_payload("snailfish.accept.v2", &p).unwrap();
             prop_assert_eq!(r.body, Body::Accept { snapshot_position: sp, snapshot_hash: hash, applied: state });
         }
 
@@ -368,7 +369,7 @@ mod tests {
             let at = Position { position: pos, digest };
             let p = checkpoint(&log, &author, &at);
             prop_assert_eq!(
-                parse_statement("snailfish.checkpoint.v1", &p).unwrap(),
+                parse_statement("snailfish.checkpoint.v2", &p).unwrap(),
                 Statement::Checkpoint { log, author, at }
             );
         }
@@ -388,7 +389,7 @@ mod tests {
             let head = Position { position: pos, digest };
             let p = delete(&log, &author, &head, expires);
             prop_assert_eq!(
-                parse_statement("snailfish.delete.v1", &p).unwrap(),
+                parse_statement("snailfish.delete.v2", &p).unwrap(),
                 Statement::Delete { log, author, head, expires }
             );
         }
@@ -403,17 +404,17 @@ mod tests {
             tn in any::<[u8; 32]>(),
             nn in any::<[u8; 32]>(),
         ) {
-            let sign = crate::sig::SecretKey::from_seed(&seed).public();
+            let sign = Box::new(crate::composite::SecretKey::from_seeds(&seed, &seed).public());
             let seal = Box::new(crate::keys::seal_public(&seed));
-            let d = Device { id: crate::keys::device_id(&sign, &seal), keys: Keys { sign, seal }, name: "Phone".into(), level: 1 };
+            let d = Device { id: crate::keys::device_id(&sign, &seal), keys: Keys { sign, seal }, name: "Phone".into(), level: 2 };
             let p = confirm(&session, &trusted, &d, &tn, &nn);
             prop_assert_eq!(
-                parse_statement("snailfish.confirm.v1", &p).unwrap(),
+                parse_statement("snailfish.confirm.v2", &p).unwrap(),
                 Statement::Confirm { session, trusted, device: d, trusted_nonce: tn, new_nonce: nn }
             );
             let text = String::from_utf8(p).unwrap();
             let with_author = text.replacen('{', r#"{"author":"d_00","#, 1);
-            prop_assert!(parse_statement("snailfish.confirm.v1", with_author.as_bytes()).is_err());
+            prop_assert!(parse_statement("snailfish.confirm.v2", with_author.as_bytes()).is_err());
         }
     }
 }

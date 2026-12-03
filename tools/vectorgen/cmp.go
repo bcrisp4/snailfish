@@ -34,7 +34,7 @@ func stubRecord(ptype, changeID string, rh []byte) *record {
 }
 
 func countsBytes(ptype string) bool {
-	return ptype == "snailfish.change.v1" || ptype == "snailfish.snapshot.v1" || ptype == "snailfish.accept.v1"
+	return ptype == "snailfish.change.v2" || ptype == "snailfish.snapshot.v2" || ptype == "snailfish.accept.v2"
 }
 
 // cmpOf is the cmpInfo of r after sp.push has applied it.
@@ -50,11 +50,11 @@ func (sp *space) cmpOf(r *record) cmpInfo {
 	c.envLen = r.envLen
 	c.epoch, _ = r.m["epoch"].(int64)
 	switch r.ptype {
-	case "snailfish.snapshot.v1":
+	case "snailfish.snapshot.v2":
 		st, _ := r.m["state"].(map[string]any)
 		n, _ := st["position"].(int64)
 		c.statePos = int(n)
-	case "snailfish.accept.v1":
+	case "snailfish.accept.v2":
 		sn, _ := r.m["snapshot"].(map[string]any)
 		n, _ := sn["position"].(int64)
 		c.snapPos = int(n)
@@ -72,7 +72,7 @@ func (sp *space) accepted(p int) bool {
 	got := map[string]bool{}
 	for r := p + 1; r <= len(sp.cmp); r++ {
 		a := sp.cmp[r-1]
-		if a.ptype == "snailfish.accept.v1" && !a.stub && a.snapPos == p && (a.applied >= sp0 || sp.mut == "cmp-any-applied") {
+		if a.ptype == "snailfish.accept.v2" && !a.stub && a.snapPos == p && (a.applied >= sp0 || sp.mut == "cmp-any-applied") {
 			got[a.author] = true
 		}
 		act := a.act
@@ -97,7 +97,7 @@ func (sp *space) usable() int {
 	u := 0
 	for p := 1; p <= len(sp.cmp); p++ {
 		e := sp.cmp[p-1]
-		if e.ptype != "snailfish.snapshot.v1" || e.stub || !sp.accepted(p) {
+		if e.ptype != "snailfish.snapshot.v2" || e.stub || !sp.accepted(p) {
 			continue
 		}
 		if u == 0 || e.statePos >= sp.cmp[u-1].statePos {
@@ -121,11 +121,11 @@ func (sp *space) covers(u, p int) bool {
 	}
 	f, e := sp.frontier(u), sp.cmp[p-1]
 	switch e.ptype {
-	case "snailfish.change.v1":
+	case "snailfish.change.v2":
 		return p <= f
-	case "snailfish.snapshot.v1":
+	case "snailfish.snapshot.v2":
 		return p != u && (e.statePos < f || (e.statePos == f && p < u && sp.mut != "cmp-keep-ties"))
-	case "snailfish.accept.v1":
+	case "snailfish.accept.v2":
 		return sp.mut == "cmp-stub-accept" && p < u
 	}
 	return sp.mut == "cmp-stub-security" && p <= f
@@ -134,9 +134,9 @@ func (sp *space) covers(u, p int) bool {
 // stubValid is the stub check of 14.3 for the stub at p.
 func (sp *space) stubValid(u, p int) bool {
 	switch sp.cmp[p-1].ptype {
-	case "snailfish.change.v1":
+	case "snailfish.change.v2":
 		return u > 0 && p <= sp.frontier(u)
-	case "snailfish.snapshot.v1":
+	case "snailfish.snapshot.v2":
 		return u > 0 && p != u
 	}
 	return false
@@ -178,7 +178,7 @@ func (sp *space) needed() map[int64]bool {
 	}
 	u := sp.usable()
 	for p, e := range sp.cmp {
-		if (e.ptype == "snailfish.change.v1" || e.ptype == "snailfish.snapshot.v1") && !e.stub && !sp.covers(u, p+1) {
+		if (e.ptype == "snailfish.change.v2" || e.ptype == "snailfish.snapshot.v2") && !e.stub && !sp.covers(u, p+1) {
 			out[e.epoch] = true
 		}
 	}
@@ -221,7 +221,7 @@ func (sp *space) acceptOK(r *record) bool {
 	if c.snapPos < 1 || c.snapPos > len(sp.cmp) {
 		return false
 	}
-	if sp.cmp[c.snapPos-1].ptype != "snailfish.snapshot.v1" || !bytes.Equal(sp.entries[c.snapPos-1].rh, c.snapHash) {
+	if sp.cmp[c.snapPos-1].ptype != "snailfish.snapshot.v2" || !bytes.Equal(sp.entries[c.snapPos-1].rh, c.snapHash) {
 		return false
 	}
 	ap, _ := r.m["applied"].(map[string]any)
@@ -233,7 +233,7 @@ func (sp *space) acceptOK(r *record) bool {
 // stubJSON is the stub object of 10.7.
 func (sp *space) stubJSON(p int) string {
 	e := sp.cmp[p-1]
-	if e.ptype == "snailfish.change.v1" {
+	if e.ptype == "snailfish.change.v2" {
 		return obj("type", q(e.ptype), "change_id", q(sp.changeAt[p]), "hash", q(b64(sp.entries[p-1].rh)))
 	}
 	return obj("type", q(e.ptype), "hash", q(b64(sp.entries[p-1].rh)))

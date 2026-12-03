@@ -43,6 +43,12 @@ module_name_repetitions = "allow"
 [profile.release]
 overflow-checks = true
 
+# Each record and request of protocol level 2 has an ML-DSA-65 signature.
+# Unoptimized ML-DSA and SHA-3 make each test and each mutant run many times
+# slower. The workspace crates stay unoptimized, with their debug checks.
+[profile.dev.package."*"]
+opt-level = 2
+
 # cargo-mutants builds with this profile (.cargo/mutants.toml). A mutant build
 # needs no debug info, and without it each link is faster.
 [profile.mutants]

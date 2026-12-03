@@ -12,7 +12,7 @@ Before the first public release, formats can change without notice, and the vect
 | 4. Envelope JSON | Done | `snailfish_protocol::envelope` | `vectors/protocol.json` |
 | 5. Record hash, entry hash and log digest | Done | `snailfish_protocol::hash` | `vectors/protocol.json` |
 | 6. Record payloads | Done | `snailfish_protocol::records` | `vectors/protocol.json`, `vectors/strict-json.json` |
-| 7. Signatures and keys | Done (7.4 not yet used by a format) | `snailfish_protocol::sig`, `snailfish_protocol::keys`, `snailfish_protocol::composite` | `vectors/third_party/`, `vectors/protocol.json`, `vectors/composite.json` |
+| 7. Signatures and keys | Done | `snailfish_protocol::sig`, `snailfish_protocol::keys`, `snailfish_protocol::composite` | `vectors/third_party/`, `vectors/protocol.json`, `vectors/composite.json` |
 | 8. Request signatures | Done | `snailfish_protocol::request` | `vectors/http.json` |
 | 9. Recovery key encoding | Done | `snailfish_protocol::recovery` | `vectors/protocol.json`, `vectors/recovery-key.json` |
 | 10. HTTP API | Done (M7 routes) | `snailfish_protocol::wire`, `snailfish-relay` | `vectors/http.json` |
@@ -32,7 +32,7 @@ SP              = 0x20
 LEN(s)          = ASCII decimal byte length of s, no leading zeros
 ```
 
-- `type` is the UTF-8 payload type, for example `snailfish.change.v1`.
+- `type` is the UTF-8 payload type, for example `snailfish.change.v2`.
 - `body` is the payload bytes as the envelope carries them. Nothing re-encodes them.
 - The encoding is injective. Two different `(type, body)` pairs never give the same bytes.
 
@@ -71,14 +71,14 @@ Each identifier has a text form with a prefix and lowercase hex. A reader refuse
 | --- | --- | --- | --- |
 | Log ID | 16 | `l_` + 32 hex digits | 128 random bits from the first device |
 | Change ID | 16 | `c_` + 32 hex digits | 128 random bits from `new_change_id` |
-| Device ID | 32 | `d_` + 64 hex digits | `SHA-256(frame("snailfish.device-id.v1", sign_pk, seal_pk))` |
-| Recovery ID | 32 | `r_` + 64 hex digits | `SHA-256(frame("snailfish.recovery-id.v1", sign_pk, seal_pk))` |
+| Device ID | 32 | `d_` + 64 hex digits | `SHA-256(frame("snailfish.device-id.v2", sign_pk, seal_pk))` |
+| Recovery ID | 32 | `r_` + 64 hex digits | `SHA-256(frame("snailfish.recovery-id.v2", sign_pk, seal_pk))` |
 | Session ID | 16 | `e_` + 32 hex digits | 128 random bits from the device that shows the enrollment code (section 11) |
 | Invite token | 32 | `it_` + 64 hex digits | 256 random bits from the relay (section 12.1) |
 | Authorization code | 32 | `ac_` + 64 hex digits | 256 random bits from the relay (section 12.2) |
 | Setup token | 32 | `st_` + 64 hex digits | 256 random bits from the relay (section 12.3) |
 
-- `sign_pk` is the 32-byte Ed25519 public key. `seal_pk` is the 1,216-byte X-Wing public key.
+- `sign_pk` is the 1,984-byte composite public key (section 7.4). `seal_pk` is the 1,216-byte X-Wing public key.
 - A device ID or a recovery ID names both keys, so an ID cannot name a different key (DESIGN.md "Cryptography").
 - In a frame, an identifier is its bytes, not its text form.
 
@@ -114,13 +114,13 @@ A signed payload is one UTF-8 JSON object (RFC 8259). The reader refuses a paylo
 Each signed record travels in one DSSE v1 envelope.
 
 ```json
-{"payloadType":"snailfish.change.v1","payload":"<base64>","signatures":[{"keyid":"d_3fa8...","sig":"<base64>"}]}
+{"payloadType":"snailfish.change.v2","payload":"<base64>","signatures":[{"keyid":"d_3fa8...","sig":"<base64>"}]}
 ```
 
 Rules:
 
 - `payloadType` is the payload type string. `payload` is the base64 of the exact payload bytes. `signatures` is a list with exactly one entry ([LOG-2]).
-- `sig` is the base64 of a 64-byte Ed25519 signature over `PAE(payloadType, payload bytes)` ([WIR-1]).
+- `sig` is the base64 of a 3,373-byte composite signature (section 7.4) over `PAE(payloadType, payload bytes)` ([WIR-1], [WIR-10]).
 - `keyid` is optional and can hold any string. A verifier ignores it and uses the `author` field of the payload ([LOG-2]). A writer sets it to the author ID.
 - The envelope is unsigned. A reader accepts the standard and the URL-safe base64 alphabets, with or without padding, as DSSE allows. It refuses a duplicate key at any depth.
 - A reader ignores each unknown envelope field and each unknown field of the `signatures` entry, with any JSON value ([VER-13]). The integer rule of section 3 does not apply to the envelope, so a number such as `1.5e3` in an unknown field is valid. A reader refuses a number outside the IEEE 754 binary64 range, for example `1e999`, because common JSON libraries refuse it.
@@ -136,8 +136,8 @@ digest(0)    = SHA-256(frame("snailfish.log-root.v1", log_id))
 digest(n)    = SHA-256(frame("snailfish.log-digest.v1", digest(n-1), u64be(n), entry_hash(n)))
 ```
 
-- `payload_type` is the UTF-8 payload type. `payload` is the decoded payload bytes. `sig` is the decoded 64-byte signature ([LOG-3]).
-- `change_id` is the 16 bytes of the change ID of a `snailfish.change.v1` record. It is the empty string for every other type ([LOG-4]).
+- `payload_type` is the UTF-8 payload type. `payload` is the decoded payload bytes. `sig` is the decoded 3,373-byte signature ([LOG-3]).
+- `change_id` is the 16 bytes of the change ID of a `snailfish.change.v2` record. It is the empty string for every other type ([LOG-4]).
 - A stub holds the payload type, the change ID and the record hash, so a device computes the entry hash of a stub with the same formula ([CMP-1]).
 - `n` is the log position, from 1. `log_id` is the 16 bytes of the log ID ([LOG-5]).
 
@@ -158,7 +158,7 @@ Shared objects:
 | Object | Fields |
 | --- | --- |
 | position | `position` (integer), `digest` (32-byte binary): a log position and the log digest at that position |
-| keys | `sign` (32-byte binary Ed25519 public key), `seal` (1,216-byte binary X-Wing public key) |
+| keys | `sign` (1,984-byte binary composite public key, section 7.4), `seal` (1,216-byte binary X-Wing public key) |
 | device | `id` (device ID text), `sign`, `seal` (as in keys), `name` (string of 1 to 128 UTF-8 bytes), `level` (integer from 1 to 65535) |
 | key set | `to` (device ID or recovery ID text), `epochs` (list of integers from 1), `sealed` (binary): see section 7.3 |
 | snapshot reference | `position` (integer from 1), `hash` (32-byte binary record hash) |
@@ -167,7 +167,7 @@ Shared objects:
 - In a key set, `epochs` is not empty and strictly increases.
 - A list of key sets is sorted by the 32 decoded ID bytes of `to`, with no duplicate. The `d_` or `r_` prefix does not take part in the order.
 - A list of device IDs is sorted by its 32 decoded ID bytes, with no duplicate.
-- Each `sign` key is a canonical Ed25519 public key that is not of small order (section 7.1). A parser refuses a record with another `sign` value.
+- Each `sign` key passes steps 1 and 2 of section 7.4: it is 1,984 bytes, and its Ed25519 part is a canonical public key that is not of small order. A parser refuses a record with another `sign` value.
 - The base of a genesis record is position 0 with `digest(0)`. The base of each other record has a position from 1 ([LOG-6]).
 
 ### 6.2 Record types
@@ -176,22 +176,23 @@ The fields of each type follow the common fields, in this order.
 
 | Payload type | Author | Fields after `log`, `author`, `base` |
 | --- | --- | --- |
-| `snailfish.genesis.v1` | recovery ID | `app` (string of 1 to 255 bytes), `recovery` (keys), `level` (integer from 1 to 65535, the first space write level), `device` (device), `epoch` (integer, must be 1), `commitment` (32-byte binary), `keys` (list of 2 key sets: the first device and the recovery ID, each with epochs `[1]`) |
-| `snailfish.grant.v1` | device ID or recovery ID | `device` (device), `keys` (one key set to the new device) |
-| `snailfish.epoch.v1` | device ID or recovery ID | `epoch` (integer from 2), `removed` (list of device IDs), `stay` (list of device IDs, not empty), `commitment` (32-byte binary), `keys` (one key set to each device in `stay` and one to the current recovery ID, each with epochs `[epoch]`) |
-| `snailfish.recovery.v1` | recovery ID | `recovery` (keys), `proof` (64-byte binary), `keys` (one key set to the new recovery ID) |
-| `snailfish.device.v1` | device ID | `level` (integer from 1 to 65535) |
-| `snailfish.level.v1` | device ID | `level` (integer from 1 to 65535) |
-| `snailfish.change.v1` | device ID | `epoch` (integer from 1), `change_id` (change ID text), `ciphertext` (binary of at least 40 bytes) |
-| `snailfish.snapshot.v1` | device ID | `epoch` (integer from 1), `state` (position, from 1), `ciphertext` (binary of at least 40 bytes) |
-| `snailfish.accept.v1` | device ID | `snapshot` (snapshot reference), `applied` (position) |
+| `snailfish.genesis.v2` | recovery ID | `app` (string of 1 to 255 bytes), `recovery` (keys), `level` (integer from 1 to 65535, the first space write level), `device` (device), `epoch` (integer, must be 1), `commitment` (32-byte binary), `keys` (list of 2 key sets: the first device and the recovery ID, each with epochs `[1]`) |
+| `snailfish.grant.v2` | device ID or recovery ID | `device` (device), `keys` (one key set to the new device) |
+| `snailfish.epoch.v2` | device ID or recovery ID | `epoch` (integer from 2), `removed` (list of device IDs), `stay` (list of device IDs, not empty), `commitment` (32-byte binary), `keys` (one key set to each device in `stay` and one to the current recovery ID, each with epochs `[epoch]`) |
+| `snailfish.recovery.v2` | recovery ID | `recovery` (keys), `proof` (3,373-byte binary), `keys` (one key set to the new recovery ID) |
+| `snailfish.device.v2` | device ID | `level` (integer from 1 to 65535) |
+| `snailfish.level.v2` | device ID | `level` (integer from 1 to 65535) |
+| `snailfish.change.v2` | device ID | `epoch` (integer from 1), `change_id` (change ID text), `ciphertext` (binary of at least 40 bytes) |
+| `snailfish.snapshot.v2` | device ID | `epoch` (integer from 1), `state` (position, from 1), `ciphertext` (binary of at least 40 bytes) |
+| `snailfish.accept.v2` | device ID | `snapshot` (snapshot reference), `applied` (position) |
 
 - In a genesis record, `author` must equal the recovery ID of `recovery`. A verifier can therefore find the author key in the record itself ([WIR-2]).
-- `proof` is an Ed25519 signature by the new recovery signing key over `frame("snailfish.recovery-proof.v1", log_id, new_sign_pk, new_seal_pk)`. A parser refuses a recovery record whose proof does not verify, because the record holds every input of the check.
+- `proof` is a composite signature (section 7.4) by the new recovery signing key over `M = frame("snailfish.recovery-proof.v1", log_id, new_sign_pk, new_seal_pk)`. A parser refuses a recovery record whose proof does not verify, because the record holds every input of the check.
 - In an epoch record, no device ID is in both `removed` and `stay`. The record has exactly one key set to a recovery ID. A parser cannot know the current recovery ID, so the space state check confirms it ([LOG-8]).
 - An epoch record with an empty `removed` list is a rotation with no removal. A recovery key replacement appends one (section 13.3).
 - `commitment` is `SHA-256(frame("snailfish.key-commitment.v1", log_id, u64be(epoch), key))` for the 32-byte app key of the epoch.
-- Level 1 is the set of the `v1` types of this file. A record type is valid at a write level if the set of that level holds it ([VER-6], [VER-9]).
+- Level 2 is the set of the `v2` types of this file. It is the only level that a verifier knows. A record type is valid at a write level if the set of that level holds it ([VER-6], [VER-9]).
+- Level 1, the set of the `v1` types of release 0.2, is retired. A `v1` type is an unknown type (6.4). A genesis record with a `level` other than 2, or with a first device below that level, is refused (10.5). A grant of a device with a `level` below 2 is refused as below the write level (10.6 step 13).
 - A grant and a device record state the highest level of the device engine ([VER-7]).
 
 ### 6.3 Signed statements that are not log records
@@ -200,9 +201,9 @@ These statements use the same envelope and signature input. They have no `base` 
 
 | Payload type | Author | Fields |
 | --- | --- | --- |
-| `snailfish.checkpoint.v1` | device ID | `log`, `author`, `position` (integer from 1), `digest` (32-byte binary) |
-| `snailfish.delete.v1` | device ID or recovery ID | `log`, `author`, `head` (position), `expires` (integer, Unix time in seconds) ([LOG-13], 10.12) |
-| `snailfish.confirm.v1` | the device in `device` | `session` (session ID text), `trusted` (device ID text), `device` (device), `trusted_nonce` (32-byte binary), `new_nonce` (32-byte binary) |
+| `snailfish.checkpoint.v2` | device ID | `log`, `author`, `position` (integer from 1), `digest` (32-byte binary) |
+| `snailfish.delete.v2` | device ID or recovery ID | `log`, `author`, `head` (position), `expires` (integer, Unix time in seconds) ([LOG-13], 10.12) |
+| `snailfish.confirm.v2` | the device in `device` | `session` (session ID text), `trusted` (device ID text), `device` (device), `trusted_nonce` (32-byte binary), `new_nonce` (32-byte binary) |
 
 - A checkpoint states the log digest at `position`. The trusted device signs it during enrollment ([ENR-8], section 11).
 - A confirmation is the signed confirmation of the new device ([ENR-7], section 11). It has no `log` and no `author` field: the new device does not know the log yet, and `device.sign` is the signing key.
@@ -220,9 +221,10 @@ These statements use the same envelope and signature input. They have no `base` 
 
 ### 7.1 Ed25519
 
-- Each signature is Ed25519 (RFC 8032) with `verify_strict` of `ed25519-dalek`. It refuses small-order public keys, small-order R values and non-canonical R values.
+This section gives the rules of the Ed25519 component of the composite signature (7.4). No format uses Ed25519 alone.
+
+- The Ed25519 component uses `verify_strict` of `ed25519-dalek` (RFC 8032). It refuses small-order public keys, small-order R values and non-canonical R values.
 - A verifier also refuses a public key whose bytes differ from the canonical encoding of the decoded point, and a public key of small order.
-- A device signing key is 32 random bytes from the operating system CSPRNG.
 - `vectors/third_party/cctv-ed25519.json` holds the 914 C2SP CCTV vectors. A vector verifies only if its flags are a subset of `low_order_component_A` and `low_order_component_R`.
 
 ### 7.2 App keys
@@ -233,8 +235,10 @@ These statements use the same envelope and signature input. They have no `base` 
 
 | Payload type | Associated data |
 | --- | --- |
-| `snailfish.change.v1` | `frame("snailfish.change.v1", log_id, u64be(epoch), change_id, author_device_id)` |
-| `snailfish.snapshot.v1` | `frame("snailfish.snapshot.v1", log_id, u64be(epoch), author_device_id, u64be(state.position), state.digest)` |
+| `snailfish.change.v2` | `frame("snailfish.change.v1", log_id, u64be(epoch), change_id, author_device_id)` |
+| `snailfish.snapshot.v2` | `frame("snailfish.snapshot.v1", log_id, u64be(epoch), author_device_id, u64be(state.position), state.digest)` |
+
+The labels of the associated data stay `v1`. They are labels, not payload types, and the encryption did not change.
 
 A relay therefore cannot present a ciphertext with other routing fields (DESIGN.md "Cryptography").
 
@@ -260,7 +264,7 @@ A key set holds the app keys of one or more epochs, sealed to one recipient.
 
 ### 7.4 Composite signature
 
-Status: not yet used by any format. The level 1 formats sign with Ed25519 alone (7.1). Level 2 (release 0.3.0) uses this construction for each signature (docs/designs/pq-signatures.md, DESIGN.md [WIR-10]).
+Each signature of level 2 uses this construction: each envelope, each recovery proof and each request (docs/designs/pq-signatures.md, DESIGN.md [WIR-10]).
 
 A composite key holds one ML-DSA-65 key (FIPS 204) and one Ed25519 key (RFC 8032). A composite signature holds one signature from each key. Both signatures sign the same message input `M` with the same label.
 
@@ -278,7 +282,8 @@ ed_sig     = Ed25519.Sign(ed_sk, frame(label, M))       64 bytes
 sig        = mldsa_sig || ed_sig                        3,309 + 64 = 3,373 bytes
 ```
 
-- `mldsa_seed` and `ed_seed` are independent. For a device, each is 32 random bytes from the operating system CSPRNG.
+- `mldsa_seed` and `ed_seed` are independent. For a device, each is 32 random bytes from the operating system CSPRNG. The device signing key is the 64 bytes of `sign_sk`.
+- Section 9 derives the two seeds of a recovery key.
 - ML-DSA-65 signing is pure ML-DSA, not HashML-DSA. It uses the hedged mode: `rnd` is 32 random bytes from the operating system CSPRNG. The vectors use the deterministic mode (`rnd` is 32 zero bytes), so a reader can reproduce each signature.
 
 A verifier accepts `sig` for `sign_pk` and `M` only if all of these hold, in this order:
@@ -295,7 +300,7 @@ A verifier accepts `sig` for `sign_pk` and `M` only if all of these hold, in thi
 
 ## 8. Request signatures
 
-Each request on the sync surface carries an RFC 9421 HTTP message signature with Ed25519 (DESIGN.md "Cryptography", T5). Only `GET /v1/health` and `GET /v1/info` have no signature. This section fixes one form of RFC 9421. A reader refuses each other form, also a form that RFC 9421 allows.
+Each request on the sync surface carries an RFC 9421 HTTP message signature with the composite signature of 7.4 (DESIGN.md "Cryptography", T5). Only `GET /v1/health` and `GET /v1/info` have no signature. This section fixes one form of RFC 9421. A reader refuses each other form, also a form that RFC 9421 allows.
 
 ### 8.1 Headers
 
@@ -305,7 +310,7 @@ A signed request has these four headers. Each header occurs once.
 | --- | --- |
 | `content-digest` | `sha-256=:` + base64 of SHA-256 of the body bytes + `:` (RFC 9530). The body of a `GET` is empty. |
 | `signature-input` | `sf=` + the signature parameters (8.2) |
-| `signature` | `sf=:` + base64 of the 64-byte Ed25519 signature + `:` |
+| `signature` | `sf=:` + base64 of the 3,373-byte composite signature + `:` |
 | `snailfish-authority` | The authority that the signature covers (8.3) |
 
 - Base64 in these headers is standard base64 with padding (RFC 4648 section 4). A reader refuses each other form.
@@ -316,7 +321,7 @@ A signed request has these four headers. Each header occurs once.
 The signature parameters are one line in exactly this form, with no whitespace except the single spaces in the component list:
 
 ```text
-("@method" "@authority" "@path" "@query" "content-digest");created=C;expires=E;nonce="N";keyid="K";alg="ed25519";tag="snailfish.request.v1"
+("@method" "@authority" "@path" "@query" "content-digest");created=C;expires=E;nonce="N";keyid="K";alg="mldsa65-ed25519";tag="snailfish.request.v2"
 ```
 
 | Parameter | Rule |
@@ -326,8 +331,8 @@ The signature parameters are one line in exactly this form, with no whitespace e
 | `expires` | `created + 300` or less, and more than `created`. Same integer form. |
 | `nonce` | 16 random bytes from the operating system CSPRNG, as 32 lowercase hex digits |
 | `keyid` | The device ID text of the signer (section 2.2). On `GET .../entries` and `POST .../append`, also the current recovery ID of the space (10.2, section 13.4). |
-| `alg` | `ed25519` |
-| `tag` | `snailfish.request.v1`. It separates request signatures from other uses of a key. |
+| `alg` | `mldsa65-ed25519` |
+| `tag` | `snailfish.request.v2`. It separates request signatures from other uses of a key. |
 
 The `signature-input` header is `sf=` followed by this line. The label is `sf`. A header with another label, a second label or a parameter in another order is refused.
 
@@ -359,7 +364,9 @@ The signature base is the RFC 9421 section 2.5 form. It is six lines joined with
 "@signature-params": <the line of 8.2>
 ```
 
-The signature is Ed25519 (RFC 8032) over the signature base bytes, with the device signing key. The relay verifies it with `verify_strict` and the key rules of section 7.1.
+The signature is the composite signature of 7.4 with `M` = the signature base bytes, with the device signing key. The relay verifies it with the verify function of 7.4.
+
+The parameters of release 0.2, `alg="ed25519"` and `tag="snailfish.request.v1"`, break the form of 8.2, so the relay returns `bad_signature` (8.6 step 2).
 
 Example:
 
@@ -369,7 +376,7 @@ Example:
 "@path": /v1/t/t_00112233445566778899aabbccddeeff/s/l_00112233445566778899aabbccddeeff/entries
 "@query": ?after=0&limit=500
 "content-digest": sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:
-"@signature-params": ("@method" "@authority" "@path" "@query" "content-digest");created=1767225600;expires=1767225900;nonce="000102030405060708090a0b0c0d0e0f";keyid="d_...";alg="ed25519";tag="snailfish.request.v1"
+"@signature-params": ("@method" "@authority" "@path" "@query" "content-digest");created=1767225600;expires=1767225900;nonce="000102030405060708090a0b0c0d0e0f";keyid="d_...";alg="mldsa65-ed25519";tag="snailfish.request.v2"
 ```
 
 `vectors/http.json` holds complete examples.
@@ -427,12 +434,13 @@ A reader:
 Key derivation (HKDF-SHA256, RFC 5869):
 
 ```text
-prk       = HKDF-Extract(salt = "snailfish.recovery.v1", ikm = secret)
-sign_seed = HKDF-Expand(prk, "snailfish.recovery.sign.v1", 32)
-seal_seed = HKDF-Expand(prk, "snailfish.recovery.seal.v1", 32)
+prk        = HKDF-Extract(salt = "snailfish.recovery.v2", ikm = secret)
+mldsa_seed = HKDF-Expand(prk, "snailfish.recovery.sign-mldsa65.v2", 32)
+ed_seed    = HKDF-Expand(prk, "snailfish.recovery.sign-ed25519.v2", 32)
+seal_seed  = HKDF-Expand(prk, "snailfish.recovery.seal.v2", 32)
 ```
 
-- `sign_seed` is the Ed25519 signing key. `seal_seed` is the X-Wing private key seed (section 7.3).
+- `mldsa_seed || ed_seed` is the composite signing key `sign_sk` of section 7.4. `seal_seed` is the X-Wing private key seed (section 7.3).
 - `vectors/recovery-key.json` holds valid and invalid text forms.
 
 ## 10. HTTP API
@@ -546,7 +554,7 @@ The append refusals of 10.6 are results inside a `200` response, not error respo
 ### 10.4 `GET /v1/info`
 
 ```json
-{"levels":[1],"limits":{"max_request_bytes":25165824,"max_change_bytes":65536,"max_snapshot_bytes":16777216,"max_append_envelopes":100,"max_fetch_entries":500},"time":1767225600}
+{"levels":[2],"limits":{"max_request_bytes":25165824,"max_change_bytes":65536,"max_snapshot_bytes":16777216,"max_append_envelopes":100,"max_fetch_entries":500},"time":1767225600}
 ```
 
 | Field | Content |
@@ -559,11 +567,19 @@ The append refusals of 10.6 are results inside a `200` response, not error respo
 | `limits.max_fetch_entries` | The most entries in one fetch response |
 | `time` | The relay time, as in `snailfish-time` |
 
+The engine reads `levels` before the other fields ([VER-11]):
+
+- If `levels` holds the highest level of the engine, sync continues.
+- Otherwise, if each level in `levels` is above the highest level of the engine, the engine reports `stopped: update required`. The user must update the app.
+- Otherwise the engine reports `stopped: relay too old`. The relay operator must update the relay.
+
+A relay of release 0.3 lists `[2]`, and a relay of release 0.2 lists `[1]`. An engine of release 0.3 therefore reports `stopped: relay too old` against a relay of release 0.2. An engine of release 0.2 reports `stopped: relay too old` against a relay of release 0.3, because it has only that status for a missing level. The CHANGELOG entry of release 0.3.0 tells the user to update the app in that case.
+
 ### 10.5 `PUT /v1/t/{tenant}/s/{log}`
 
 Request body: `{"genesis":<envelope>,"setup":"st_..."}`. `setup` is the setup token of section 12.3. A body that is not this object, with a duplicate or unknown field or a malformed `setup`, gets `bad_request`. A `genesis` value that breaks section 4 or 6 gets `invalid_record`.
 
-The relay runs 8.6 steps 1 to 4, then parses the body. It checks the genesis record: the envelope (section 4), the payload (section 6), the signature by the recovery key of the record, and `log` equal to `{log}`. The request signer must be the device of the record (8.6 steps 7 to 9). Then:
+The relay runs 8.6 steps 1 to 4, then parses the body. It checks the genesis record: the envelope (section 4), the payload (section 6), a `level` that the relay knows (6.2), a device level of the first device that is not below `level`, the signature by the recovery key of the record, and `log` equal to `{log}`. A genesis record that breaks one of these gets `invalid_record`. The request signer must be the device of the record (8.6 steps 7 to 9). Then:
 
 1. If the space exists with the same genesis record hash, return `200`. This is an exact retry, and the relay does not check the setup token.
 2. If the space exists with another genesis record, return `space_exists`. If the tenant file holds a deletion marker for `{log}`, return `deleted` ([LOG-13]).
@@ -600,14 +616,14 @@ The request `keyid` is an active device, or the current recovery ID of the space
 
 The relay checks each envelope in this order:
 
-1. If the envelope or the payload breaks section 4 or 6, the result is `refused` with `invalid_record`.
+1. If the envelope or the payload breaks section 4 or 6, the result is `refused` with `invalid_record`. A payload type that section 6.2 does not list, for example a `v1` type of release 0.2, breaks section 6.
 2. If the log holds a change with the same `change_id` and the same record hash, in full or as a stub, the result is `known` with its position. If the record hash differs, the result is `conflict` with the position of the stored change ([WIR-6]). The relay checks this before every other refusal, so a stored change is never refused ([DLV-5], [DLV-7]).
 3. If the space is on restore hold and the record is not a security record (10.2), the result is `refused` with `on_hold` ([LOG-14]).
 4. If the decoded payload of a change is larger than `max_change_bytes`, or the decoded payload of a snapshot is larger than `max_snapshot_bytes`, the result is `refused` with `too_large`.
 5. If `log` differs from `{log}`, the result is `refused` with `invalid_record`.
 6. If `author` is a device ID that differs from the request `keyid`, the result is `refused` with `not_author`.
 7. If `author` is a device ID that is not an active device, or a recovery ID that is not the current recovery ID of the space (10.2), the result is `refused` with `not_active`. For a device ID, step 6 and 8.6 step 7 make this step unreachable on the relay, except for a request by the recovery ID.
-8. If the signature does not verify with the signing key of `author` (section 7.1), the result is `refused` with `invalid_record`. The signing key of the current recovery ID is the `recovery.sign` key of the genesis record or of the last recovery record.
+8. If the signature does not verify with the signing key of `author` (section 7.4), the result is `refused` with `invalid_record`. The signing key of the current recovery ID is the `recovery.sign` key of the genesis record or of the last recovery record.
 9. If the base is not position 1 or later, or not before the new position, or its digest differs from the log digest at that position, the result is `refused` with `bad_base` ([LOG-6]).
 10. If the record is a security record and the log holds a security record after its base, the result is `refused` with `stale_base` ([LOG-7]). Changes after the base do not cause this refusal.
 11. If the set of the write level does not hold the record type (section 6.2), the result is `refused` with `unsupported` ([VER-9]). A level record or a device record with a level above the highest level of the relay is also `unsupported`.
@@ -645,7 +661,7 @@ The request `keyid` is an active device, or the current recovery ID of the space
 Query: `after` (integer from 0) and `limit` (integer from 1 to `max_fetch_entries`). Both are required, in this order, as decimal integers with no leading zero.
 
 ```json
-{"entries":[{"position":1,"envelope":{"payloadType":"...","payload":"...","signatures":[{"keyid":"...","sig":"..."}]}},{"position":12,"stub":{"type":"snailfish.change.v1","change_id":"c_...","hash":"<base64>"}}],"head":{"position":12,"digest":"<base64>"},"has_more":false,"hold":false}
+{"entries":[{"position":1,"envelope":{"payloadType":"...","payload":"...","signatures":[{"keyid":"...","sig":"..."}]}},{"position":12,"stub":{"type":"snailfish.change.v2","change_id":"c_...","hash":"<base64>"}}],"head":{"position":12,"digest":"<base64>"},"has_more":false,"hold":false}
 ```
 
 - `entries` holds the entries from position `after + 1`, in position order, with no gap, at most `limit` entries.
@@ -787,7 +803,7 @@ Messages. Each session has six message slots. They take a message in this order:
 - The new-device route accepts only `hello`, `nonce`, `confirm` and `cancel` bodies of the new device. The trusted route accepts only `hello`, `nonce`, `done` and `cancel` bodies of the trusted device. Each other body breaks this section.
 - The device and keys objects are the objects of section 6.1, with the same rules. `commitment` and each nonce are 32-byte binary values.
 - A body with a duplicate key at any depth breaks this section, as for an envelope (section 4). A device refuses such a session object too.
-- `confirm` holds a `snailfish.confirm.v1` envelope, and `checkpoint` a `snailfish.checkpoint.v1` envelope (section 6.3). The relay checks only the envelope form of section 4, not the `payloadType` or the payload. The devices check the content (section 11).
+- `confirm` holds a `snailfish.confirm.v2` envelope, and `checkpoint` a `snailfish.checkpoint.v2` envelope (section 6.3). The relay checks only the envelope form of section 4, not the `payloadType` or the payload. The devices check the content (section 11).
 - `tenant` must equal `{tenant}` of the request path. Otherwise the body breaks this section. The session belongs to the space of the path (step 4), so the check needs no session.
 
 The new device writes with `POST /v1/e/{session}`, and the trusted device with `POST /v1/t/{tenant}/s/{log}/enroll/{session}`. The relay checks a write in this order:
@@ -853,14 +869,14 @@ The response is `200` with `{}`.
 
 A trusted device or the recovery key deletes the space on the relay ([LOG-13]). The deletion removes the relay copy only. Devices keep their logs, and an import (10.13) makes the space again.
 
-Request body from a device: `{"statement":<envelope>}`. From the recovery key: `{"statement":<envelope>,"setup":"st_..."}`, with the setup token of 12.3. `statement` is a `snailfish.delete.v1` statement (6.3).
+Request body from a device: `{"statement":<envelope>}`. From the recovery key: `{"statement":<envelope>,"setup":"st_..."}`, with the setup token of 12.3. `statement` is a `snailfish.delete.v2` statement (6.3).
 
 The relay checks a deletion in this order:
 
 1. 8.6 steps 1 to 4.
 2. If the body breaks this section, return `bad_request`. A body from a device ID `keyid` with `setup`, or from a recovery ID `keyid` without `setup`, breaks this section.
 3. 8.6 steps 5 to 9. Step 7 accepts the current recovery ID.
-4. If `statement` breaks section 4 or 6, if it is not a `snailfish.delete.v1` statement, if its `log` differs from `{log}`, if its `author` differs from `keyid`, or if its signature does not verify with the signing key of `author`, return `invalid_record`.
+4. If `statement` breaks section 4 or 6, if it is not a `snailfish.delete.v2` statement, if its `log` differs from `{log}`, if its `author` differs from `keyid`, or if its signature does not verify with the signing key of `author`, return `invalid_record`.
 5. For a recovery ID: if the relay holds no setup token with the value of `setup`, if the token expired, or if the tenant of the token is not the tenant of `{tenant}`, return `bad_setup`. The token can name any device of the tenant, because the recovery key signs the request.
 6. If `head.position` is after the relay head, or the log digest at `head.position` differs from `head.digest`, return `bad_head`. Position 0 with `digest(0)` is an entry of each log.
 7. If `expires` is at or before the relay time, or more than 600 seconds after it, return `expired`.
@@ -976,7 +992,7 @@ code       = n mod 1000000, as 6 decimal digits with leading zeros
 | 6 | Trusted | Reads `new.nonce` and writes `trusted.nonce` with `t_nonce` ([ENR-6]). |
 | 7 | New | Reads `trusted.nonce` and computes the commitment. If it differs from `trusted.hello`, cancels. |
 | 8 | Both | Show the code. The user compares the codes on both devices. If the user reports a mismatch on either device, that device cancels ([ENR-7]). |
-| 9 | New | After the user confirms the match, writes `new.confirm` with a `snailfish.confirm.v1` envelope that it signs ([ENR-7]). |
+| 9 | New | After the user confirms the match, writes `new.confirm` with a `snailfish.confirm.v2` envelope that it signs ([ENR-7]). |
 | 10 | Trusted | After the user confirms the match, reads `new.confirm` and checks it (below). Appends the grant with the [LOG-7] retry of 10.6, fetches until the verified log holds the grant, signs a checkpoint at its verified head, and writes `trusted.done` with the checkpoint and its tenant handle ([ENR-8]). |
 | 11 | New | Reads `trusted.done` and checks the checkpoint (below). Then it creates its engine state and fetches the log ([ENR-9]). |
 
@@ -1295,8 +1311,8 @@ Line 1 is the header:
 Each later line is one entry in the form of a fetch entry (10.7), in position order from position 1 to `head.position`, with no gap:
 
 ```json
-{"position":1,"envelope":{"payloadType":"snailfish.genesis.v1","payload":"...","signatures":[{"keyid":"...","sig":"..."}]}}
-{"position":2,"stub":{"type":"snailfish.change.v1","change_id":"c_...","hash":"<base64>"}}
+{"position":1,"envelope":{"payloadType":"snailfish.genesis.v2","payload":"...","signatures":[{"keyid":"...","sig":"..."}]}}
+{"position":2,"stub":{"type":"snailfish.change.v2","change_id":"c_...","hash":"<base64>"}}
 ```
 
 A reader refuses the file if:

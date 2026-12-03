@@ -128,18 +128,6 @@ def test_recovery_keys() -> None:
             sf.recovery_parse(c["text"])
 
 
-def test_cctv_ed25519() -> None:
-    vectors = load("third_party/cctv-ed25519.json")
-    assert len(vectors) == 914
-    allowed = {"low_order_component_A", "low_order_component_R"}
-    for t in vectors:
-        expected = set(t["flags"] or []) <= allowed
-        got = sf.ed25519_verify(
-            bytes.fromhex(t["key"]), t["msg"].encode(), bytes.fromhex(t["sig"])
-        )
-        assert got == expected, t["number"]
-
-
 def test_composite_signatures() -> None:
     """`vectors/composite.json` across the FFI (`PROTOCOL.md` 7.4)."""
     v = load("composite.json")
@@ -168,9 +156,9 @@ def test_composite_signatures() -> None:
 
 
 def test_payload_classes() -> None:
-    assert sf.classify("snailfish.change.v1") == sf.PayloadClass.RECORD
-    assert sf.classify("snailfish.change.v2") == sf.PayloadClass.UNKNOWN_CONTENT
-    assert sf.classify("snailfish.grant.v2") == sf.PayloadClass.UPDATE_REQUIRED
+    assert sf.classify("snailfish.change.v2") == sf.PayloadClass.RECORD
+    assert sf.classify("snailfish.change.v3") == sf.PayloadClass.UNKNOWN_CONTENT
+    assert sf.classify("snailfish.grant.v3") == sf.PayloadClass.UPDATE_REQUIRED
 
 
 def test_enrollment_vectors() -> None:

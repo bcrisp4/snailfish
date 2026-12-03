@@ -103,7 +103,7 @@ fn log_chain_signatures_and_key_sets() {
         }
         if matches!(
             env.payload_type.as_str(),
-            "snailfish.change.v1" | "snailfish.snapshot.v1"
+            "snailfish.change.v2" | "snailfish.snapshot.v2"
         ) {
             let epoch = if e["name"] == "change-epoch-2" {
                 "2"
@@ -168,7 +168,7 @@ fn envelopes_strict_json_and_recovery_keys() {
         );
     }
     assert_eq!(
-        codec::classify("snailfish.grant.v2"),
+        codec::classify("snailfish.grant.v3"),
         PayloadClass::UpdateRequired
     );
 }
@@ -197,24 +197,6 @@ fn composite_signatures() {
         };
         let got = codec::composite_verify(&hex(&c["sign_pk"]), &hex(&c["msg"]), &hex(&c["sig"]));
         assert_eq!(got, want, "case {}", c["name"]);
-    }
-}
-
-#[test]
-fn cctv_ed25519() {
-    let v = load("third_party/cctv-ed25519.json");
-    let all = v.as_array().unwrap();
-    assert_eq!(all.len(), 914);
-    for t in all {
-        let flags: Vec<&str> = t["flags"]
-            .as_array()
-            .map(|f| f.iter().map(s).collect())
-            .unwrap_or_default();
-        let expected = flags
-            .iter()
-            .all(|f| *f == "low_order_component_A" || *f == "low_order_component_R");
-        let ok = codec::ed25519_verify(&hex(&t["key"]), s(&t["msg"]).as_bytes(), &hex(&t["sig"]));
-        assert_eq!(ok, expected, "vector {}", t["number"]);
     }
 }
 
@@ -254,7 +236,7 @@ impl MemStore {
     /// The stored app key: the last 32 bytes of the item.
     fn app_key(&self, account: &str) -> Option<Vec<u8>> {
         let items = self.items.lock().unwrap();
-        items.get(account).map(|b| b[64..].to_vec())
+        items.get(account).map(|b| b[96..].to_vec())
     }
 }
 

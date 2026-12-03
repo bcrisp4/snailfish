@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use snailfish_protocol::compaction::Compaction;
+use snailfish_protocol::composite::PkBytes;
 use snailfish_protocol::encoding::{Hash32, decode_id, encode_id};
 use snailfish_protocol::envelope::Envelope;
 use snailfish_protocol::records::{self, Body};
@@ -530,7 +531,7 @@ impl Relay {
         match (req.method.as_str(), segs.as_slice()) {
             ("GET", ["", "v1", "health"]) => Ok((200, br#"{"status":"ok"}"#.to_vec())),
             ("GET", ["", "v1", "info"]) => {
-                let levels: Vec<u64> = (1..=self.cfg.levels.max).collect();
+                let levels: Vec<u64> = (self.cfg.levels.min..=self.cfg.levels.max).collect();
                 Ok((200, wire::info_body(&levels, &self.cfg.limits, now)))
             }
             ("PUT", ["", "v1", "t", t, "s", l]) => self.put_space(req, now, t, l),
@@ -654,7 +655,7 @@ impl Relay {
         &self,
         req: &Request,
         now: u64,
-        keys: impl Fn(&Hash32, bool) -> Result<[u8; 32], RequestError>,
+        keys: impl Fn(&Hash32, bool) -> Result<Box<PkBytes>, RequestError>,
     ) -> ApiResult<Verified> {
         let headers: Vec<(&str, &str)> = req
             .headers
@@ -736,7 +737,7 @@ impl Relay {
                 "the first record must be a genesis record",
             ));
         };
-        let v = self.verify(req, now, only_device(device.id, device.keys.sign))?;
+        let v = self.verify(req, now, only_device(device.id, device.keys.sign.clone()))?;
         Self::claim_nonce(&tenant, &v, now)?;
         let acc = check_genesis(&raw.envelope, &log_id, Some(&v.keyid))
             .map_err(|r| api(422, "invalid_record", r.to_string()))?;
@@ -850,7 +851,7 @@ impl Relay {
             "INSERT INTO space (id, log_id, app_id, write_level) VALUES (1, ?1, ?2, ?3)",
             params![log_id.as_slice(), app, to_i64(level)?],
         )?;
-        insert_entry(&tx, acc, "snailfish.genesis.v1", json)?;
+        insert_entry(&tx, acc, "snailfish.genesis.v2", json)?;
         tx.commit()?;
         Ok(())
     }
@@ -1183,7 +1184,7 @@ impl Relay {
         }
         if let Some(c) = &chain {
             keys.extend(c.accepted.iter().filter_map(|s| match s {
-                Staged::Full(a) => a.new_device,
+                Staged::Full(a) => a.new_device.clone(),
                 Staged::Stub(_) => None,
             }));
         }
@@ -1374,7 +1375,7 @@ fn staged_stubs_valid(tx: &Connection) -> Result<bool, StoreError> {
     while let Some(r) = q.next()? {
         let position = from_i64(r.get(0)?)?;
         let ptype: String = r.get(1)?;
-        if !c.stub_valid(ptype == "snailfish.change.v1", position) {
+        if !c.stub_valid(ptype == "snailfish.change.v2", position) {
             return Ok(false);
         }
     }
@@ -1412,21 +1413,22 @@ struct OpenSpace {
 /// 8.6 steps 5 to 7 for a space: a blocked device, a removed device, then
 /// an active device or the current recovery ID of a route that takes it.
 pub(crate) struct Signers<'a> {
-    pub keys: &'a BTreeMap<Hash32, [u8; 32]>,
+    pub keys: &'a BTreeMap<Hash32, Box<PkBytes>>,
     pub removed: &'a std::collections::BTreeSet<Hash32>,
     /// The tenant file blocks the signer of this request.
     pub blocked: bool,
     /// The current recovery ID, if the route takes it (`PROTOCOL.md` 8.2).
-    pub recovery: Option<(Hash32, [u8; 32])>,
+    pub recovery: Option<(Hash32, Box<PkBytes>)>,
 }
 
 impl Signers<'_> {
-    pub(crate) fn key(&self, id: &Hash32, recovery: bool) -> Result<[u8; 32], RequestError> {
+    pub(crate) fn key(&self, id: &Hash32, recovery: bool) -> Result<Box<PkBytes>, RequestError> {
         if recovery {
             return self
                 .recovery
+                .as_ref()
                 .filter(|(r, _)| r == id)
-                .map(|(_, k)| k)
+                .map(|(_, k)| k.clone())
                 .ok_or(RequestError::UnknownDevice);
         }
         if self.blocked {
@@ -1437,7 +1439,7 @@ impl Signers<'_> {
         }
         self.keys
             .get(id)
-            .copied()
+            .cloned()
             .ok_or(RequestError::UnknownDevice)
     }
 }
@@ -1445,17 +1447,17 @@ impl Signers<'_> {
 /// 8.6 step 7 with one device key only, from the request body.
 pub(crate) fn only_device(
     dev: Hash32,
-    key: [u8; 32],
-) -> impl Fn(&Hash32, bool) -> Result<[u8; 32], RequestError> {
+    key: Box<PkBytes>,
+) -> impl Fn(&Hash32, bool) -> Result<Box<PkBytes>, RequestError> {
     move |id, recovery| {
         (id == &dev && !recovery)
-            .then_some(key)
+            .then(|| key.clone())
             .ok_or(RequestError::UnknownDevice)
     }
 }
 
 /// No key matches: 8.6 steps 1 to 4 only.
-pub(crate) fn no_signer(_: &Hash32, _: bool) -> Result<[u8; 32], RequestError> {
+pub(crate) fn no_signer(_: &Hash32, _: bool) -> Result<Box<PkBytes>, RequestError> {
     Err(RequestError::UnknownDevice)
 }
 
@@ -1690,7 +1692,7 @@ fn move_staged(tx: &Connection, session: &[u8; 16], tip: u64, now: u64) -> Resul
     {
         let mut st = tx.prepare(
             "SELECT position, envelope FROM staging
-             WHERE payload_type IN ('snailfish.epoch.v1', 'snailfish.level.v1') ORDER BY position",
+             WHERE payload_type IN ('snailfish.epoch.v2', 'snailfish.level.v2') ORDER BY position",
         )?;
         let mut q = st.query([])?;
         while let Some(r) = q.next()? {
@@ -1746,7 +1748,7 @@ fn stage(
                 a.record_hash,
                 a.digest,
                 raw.json.clone(),
-                a.new_device,
+                a.new_device.clone(),
             ),
             (Staged::Stub(st), RepairItem::Stub(_)) => (
                 st.position,
@@ -1774,8 +1776,8 @@ fn stage(
                 rh.as_slice(),
                 digest.as_slice(),
                 json,
-                dev.map(|d| d.0.to_vec()),
-                dev.map(|d| d.1.to_vec()),
+                dev.as_ref().map(|d| d.0.to_vec()),
+                dev.as_ref().map(|d| d.1.to_vec()),
             ],
         )?;
         next = position
@@ -1785,7 +1787,7 @@ fn stage(
     Ok(next)
 }
 
-fn load_staged_devices(c: &Connection) -> Result<BTreeMap<Hash32, [u8; 32]>, StoreError> {
+fn load_staged_devices(c: &Connection) -> Result<BTreeMap<Hash32, Box<PkBytes>>, StoreError> {
     let mut st =
         c.prepare("SELECT device_id, sign_key FROM staging WHERE device_id IS NOT NULL")?;
     let mut q = st.query([])?;
@@ -1793,7 +1795,10 @@ fn load_staged_devices(c: &Connection) -> Result<BTreeMap<Hash32, [u8; 32]>, Sto
     while let Some(r) = q.next()? {
         let id: Vec<u8> = r.get(0)?;
         let key: Vec<u8> = r.get(1)?;
-        let (Ok(id), Ok(key)) = (Hash32::try_from(id), <[u8; 32]>::try_from(key)) else {
+        let (Ok(id), Ok(key)) = (
+            Hash32::try_from(id),
+            <Box<PkBytes>>::try_from(key.into_boxed_slice()),
+        ) else {
             return Err(StoreError::Corrupt("a staged device is malformed"));
         };
         out.insert(id, key);
@@ -1814,14 +1819,17 @@ pub(crate) fn hold_since(c: &Connection, log: &str) -> Result<Option<u64>, Store
     t.map(from_i64).transpose()
 }
 
-fn load_devices(c: &Connection) -> Result<BTreeMap<Hash32, [u8; 32]>, StoreError> {
+fn load_devices(c: &Connection) -> Result<BTreeMap<Hash32, Box<PkBytes>>, StoreError> {
     let mut st = c.prepare("SELECT device_id, sign_key FROM devices")?;
     let mut q = st.query([])?;
     let mut out = BTreeMap::new();
     while let Some(r) = q.next()? {
         let id: Vec<u8> = r.get(0)?;
         let key: Vec<u8> = r.get(1)?;
-        let (Ok(id), Ok(key)) = (Hash32::try_from(id), <[u8; 32]>::try_from(key)) else {
+        let (Ok(id), Ok(key)) = (
+            Hash32::try_from(id),
+            <Box<PkBytes>>::try_from(key.into_boxed_slice()),
+        ) else {
             return Err(StoreError::Corrupt("a device row is malformed"));
         };
         out.insert(id, key);
@@ -1859,7 +1867,7 @@ fn insert_entry(
             json
         ],
     )?;
-    if let Some((id, key)) = acc.new_device {
+    if let Some((id, key)) = &acc.new_device {
         c.execute(
             "INSERT INTO devices (device_id, sign_key, position) VALUES (?1, ?2, ?3)",
             params![id.as_slice(), key.as_slice(), to_i64(acc.position)?],
@@ -1918,11 +1926,11 @@ fn load_removed(c: &Connection) -> Result<std::collections::BTreeSet<Hash32>, St
 
 /// The current recovery ID and its key: the last recovery record, or the
 /// genesis record (`PROTOCOL.md` 10.2).
-fn current_recovery(c: &Connection) -> Result<Option<(Hash32, [u8; 32])>, StoreError> {
+fn current_recovery(c: &Connection) -> Result<Option<(Hash32, Box<PkBytes>)>, StoreError> {
     let env: Option<String> = c
         .query_row(
             "SELECT envelope FROM entries
-             WHERE payload_type IN ('snailfish.genesis.v1', 'snailfish.recovery.v1')
+             WHERE payload_type IN ('snailfish.genesis.v2', 'snailfish.recovery.v2')
              ORDER BY position DESC LIMIT 1",
             [],
             |r| r.get(0),
@@ -2082,7 +2090,7 @@ impl SpaceView for SqlView<'_> {
         }))
     }
 
-    fn device_key(&self, id: &Hash32) -> Option<[u8; 32]> {
+    fn device_key(&self, id: &Hash32) -> Option<Box<PkBytes>> {
         if self.staged {
             return self.state().device_key(id);
         }
@@ -2096,7 +2104,7 @@ impl SpaceView for SqlView<'_> {
                     |r| r.get(0),
                 )
                 .optional()?;
-            Ok(k.and_then(|k| <[u8; 32]>::try_from(k).ok()))
+            Ok(k.and_then(|k| <Box<PkBytes>>::try_from(k.into_boxed_slice()).ok()))
         })())
     }
 
@@ -2112,7 +2120,7 @@ impl SpaceView for SqlView<'_> {
         self.state().device_levels.get(id).copied()
     }
 
-    fn recovery_key(&self, id: &Hash32) -> Option<[u8; 32]> {
+    fn recovery_key(&self, id: &Hash32) -> Option<Box<PkBytes>> {
         self.state().recovery_key(id)
     }
 
@@ -2159,7 +2167,7 @@ impl SpaceView for SqlView<'_> {
         // Each epoch record carries the next epoch ([LOG-8]).
         self.query((|| {
             let n: i64 = self.conn.query_row(
-                "SELECT count(*) FROM entries WHERE payload_type = 'snailfish.epoch.v1'",
+                "SELECT count(*) FROM entries WHERE payload_type = 'snailfish.epoch.v2'",
                 [],
                 |r| r.get(0),
             )?;
@@ -2171,7 +2179,7 @@ impl SpaceView for SqlView<'_> {
     fn snapshot_hash(&self, position: u64) -> Option<Hash32> {
         self.query(to_i64(position).and_then(|p| {
             let h: Option<Vec<u8>> = self.first(
-                "SELECT record_hash FROM {t} WHERE position = ?1 AND payload_type = 'snailfish.snapshot.v1'",
+                "SELECT record_hash FROM {t} WHERE position = ?1 AND payload_type = 'snailfish.snapshot.v2'",
                 params![p],
                 |r| r.get(0),
             )?;

@@ -33,6 +33,13 @@ pub enum SnailfishError {
     /// The applied position is not on the verified log ([DLV-12]). The app
     /// deletes its synced data and applies its outbox rows again.
     ResetRequired,
+    /// The engine state file or the key store item is from release 0.2
+    /// (protocol level 1). The app deletes both, then creates the space
+    /// again or enrolls the device ([FRK-6]).
+    RecreateRequired {
+        /// The item: `state file` or `key store item`.
+        cause: String,
+    },
     /// A storage or system failure.
     Engine {
         /// The cause.
@@ -60,6 +67,9 @@ impl std::fmt::Display for SnailfishError {
             }
             Self::Locked => f.write_str("another engine uses this data directory"),
             Self::ResetRequired => f.write_str("reset required"),
+            Self::RecreateRequired { cause } => {
+                write!(f, "recreate required: the {cause} is from release 0.2")
+            }
             Self::Refused { code } => write!(f, "the relay refused the request: {code}"),
         }
     }
@@ -78,6 +88,9 @@ impl From<snailfish_engine::EngineError> for SnailfishError {
         match e {
             snailfish_engine::EngineError::Locked => Self::Locked,
             snailfish_engine::EngineError::ResetRequired => Self::ResetRequired,
+            snailfish_engine::EngineError::RecreateRequired { cause } => {
+                Self::RecreateRequired { cause }
+            }
             snailfish_engine::EngineError::Invalid(message) => Self::Invalid { message },
             snailfish_engine::EngineError::KeyStore(message) => Self::KeyStore { message },
             snailfish_engine::EngineError::Refused { code } => Self::Refused { code },
@@ -213,6 +226,7 @@ pub enum Status {
     Quota,
     RepairNeedsAnotherDevice,
     RelayTooOld,
+    UpdateRequired,
     ClockSkew,
     Fork { cause: String },
     SetupFailed { cause: String },
@@ -316,7 +330,7 @@ pub struct EnqueueResult {
 /// The keys of one device in one space: 32 bytes each.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct DeviceKeys {
-    /// The Ed25519 signing seed.
+    /// The 64-byte composite signing key `mldsa_seed || ed_seed`.
     pub sign_seed: Vec<u8>,
     /// The X-Wing seed.
     pub seal_seed: Vec<u8>,
@@ -325,15 +339,19 @@ pub struct DeviceKeys {
 }
 
 fn bytes32(b: &[u8], what: &str) -> Result<[u8; 32]> {
+    bytes(b, what)
+}
+
+fn bytes<const N: usize>(b: &[u8], what: &str) -> Result<[u8; N]> {
     b.try_into().map_err(|_| SnailfishError::Invalid {
-        message: format!("{what} must be 32 bytes"),
+        message: format!("{what} must be {N} bytes"),
     })
 }
 
 impl DeviceKeys {
     fn to_engine(&self) -> Result<snailfish_engine::DeviceKeys> {
         Ok(snailfish_engine::DeviceKeys {
-            sign_seed: bytes32(&self.sign_seed, "sign_seed")?,
+            sign_seed: bytes(&self.sign_seed, "sign_seed")?,
             seal_seed: bytes32(&self.seal_seed, "seal_seed")?,
             app_key: bytes32(&self.app_key, "app_key")?,
         })
@@ -436,7 +454,7 @@ pub struct NewDevice {
 /// key of the input is not read and can have any length.
 fn new_device(d: &NewDevice) -> Result<snailfish_engine::setup::NewDevice> {
     let keys = snailfish_engine::DeviceKeys {
-        sign_seed: bytes32(&d.keys.sign_seed, "sign_seed")?,
+        sign_seed: bytes(&d.keys.sign_seed, "sign_seed")?,
         seal_seed: bytes32(&d.keys.seal_seed, "seal_seed")?,
         app_key: [0; 32],
     };
@@ -659,7 +677,8 @@ pub fn frame(parts: &[Vec<u8>]) -> Vec<u8> {
     codec::frame(parts)
 }
 
-/// The Ed25519 public key of a 32-byte seed.
+/// The composite public key of a 64-byte device signing key
+/// `mldsa_seed || ed_seed` (`PROTOCOL.md` 7.4).
 ///
 /// # Errors
 ///
@@ -765,13 +784,6 @@ pub fn digest0(log_id: &str) -> Result<Vec<u8>> {
 #[uniffi::export]
 pub fn digest_next(prev: &[u8], n: u64, entry_hash: &[u8]) -> Result<Vec<u8>> {
     Ok(codec::digest_next(prev, n, entry_hash)?)
-}
-
-/// Verify an Ed25519 signature over raw bytes with `verify_strict`.
-#[uniffi::export]
-#[must_use]
-pub fn ed25519_verify(public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool {
-    codec::ed25519_verify(public_key, msg, signature)
 }
 
 /// The composite public key of an ML-DSA-65 seed and an Ed25519 seed.

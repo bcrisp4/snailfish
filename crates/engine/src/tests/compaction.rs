@@ -582,7 +582,11 @@ fn set_limits(e: &Engine, snapshot: u64, request: u64) {
     };
     e.db.execute(
         "UPDATE relay_info SET body = ?1 WHERE id = 1",
-        [snailfish_protocol::wire::info_body(&[1], &limits, 0)],
+        [snailfish_protocol::wire::info_body(
+            &[crate::MAX_LEVEL],
+            &limits,
+            0,
+        )],
     )
     .unwrap();
 }
@@ -823,7 +827,8 @@ fn device_without_an_own_accept_makes_no_stubs() {
 fn grant_with_epochs(e: &Engine, epochs: &[u64]) -> snailfish_protocol::envelope::Envelope {
     use snailfish_protocol::records::{Author, Device, KeySet, Keys};
     let k = new_device_keys().unwrap();
-    let sign = snailfish_protocol::sig::SecretKey::from_seed(&k.sign_seed).public();
+    let sign =
+        Box::new(snailfish_protocol::composite::SecretKey::from_bytes(&k.sign_seed).public());
     let seal = Box::new(keys::seal_public(&k.seal_seed));
     let id = keys::device_id(&sign, &seal);
     let all = vec![[7; 32]; epochs.len()];
@@ -838,7 +843,7 @@ fn grant_with_epochs(e: &Engine, epochs: &[u64]) -> snailfish_protocol::envelope
         name: "D".into(),
         level: MAX_LEVEL,
     };
-    let t = "snailfish.grant.v1";
+    let t = "snailfish.grant.v2";
     let payload = snailfish_protocol::write::grant(
         &e.log_id,
         &Author::Device(e.device_id),
@@ -846,7 +851,7 @@ fn grant_with_epochs(e: &Engine, epochs: &[u64]) -> snailfish_protocol::envelope
         &device,
         &set,
     );
-    let sig = e.sign.sign_record(t, &payload);
+    let sig = Box::new(e.sign.sign_record(t, &payload).unwrap());
     let json = snailfish_protocol::envelope::write_json(t, &payload, &sig, "d_");
     snailfish_protocol::envelope::Envelope::parse(json.as_bytes()).unwrap()
 }
