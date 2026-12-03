@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -455,8 +454,8 @@ func (r *reader) sub(k string, names ...string) *reader {
 	return x
 }
 
-// checkSignKey applies PROTOCOL.md 6.1 and 7.1: a sign key must be a canonical
-// Ed25519 public key that is not of small order.
+// checkSignKey applies PROTOCOL.md 7.1 to the Ed25519 part of a composite
+// key: it must be a canonical Ed25519 public key that is not of small order.
 func checkSignKey(b []byte) error {
 	if len(b) != 32 {
 		return fmt.Errorf("sign key has %d bytes", len(b))
@@ -474,11 +473,12 @@ func checkSignKey(b []byte) error {
 	return nil
 }
 
-// signKey reads a 32-byte sign key field and applies checkSignKey.
+// signKey reads a composite sign key field and applies steps 1 and 2 of 7.4
+// (PROTOCOL.md 6.1).
 func (r *reader) signKey(k string) []byte {
-	b := r.bin(k, 32, 0)
+	b := r.bin(k, compositePkLen, 0)
 	if r.err == nil {
-		if err := checkSignKey(b); err != nil {
+		if err := checkSignKey(b[mldsaPkLen:]); err != nil {
 			r.fail("rule 6.2: %q: %v", k, err)
 		}
 	}
@@ -576,7 +576,7 @@ func deviceObj(r *reader, k string) []byte {
 		x.fail("rule 6.2: name length %d", n)
 	}
 	x.num("level", 1, 65535)
-	if x.err == nil && !bytes.Equal(id, sha(frame(s("snailfish.device-id.v1"), sign, seal))) {
+	if x.err == nil && !bytes.Equal(id, sha(frame(s("snailfish.device-id.v2"), sign, seal))) {
 		x.fail("rule 6.2: device id does not match keys")
 	}
 	if x.err != nil {
@@ -592,7 +592,7 @@ func keysObj(r *reader, k string) (sign, seal, rid []byte) {
 		r.fail("%q: %v", k, x.err)
 		return
 	}
-	return sign, seal, sha(frame(s("snailfish.recovery-id.v1"), sign, seal))
+	return sign, seal, sha(frame(s("snailfish.recovery-id.v2"), sign, seal))
 }
 
 func eqEpochs(ks keySetInfo, e ...int64) bool {
@@ -619,27 +619,27 @@ func validatePayload(ptype string, raw []byte) error {
 	common := []string{"log", "author", "base"}
 	var names []string
 	switch ptype {
-	case "snailfish.genesis.v1":
+	case "snailfish.genesis.v2":
 		names = append(common, "app", "recovery", "level", "device", "epoch", "commitment", "keys")
-	case "snailfish.grant.v1":
+	case "snailfish.grant.v2":
 		names = append(common, "device", "keys")
-	case "snailfish.epoch.v1":
+	case "snailfish.epoch.v2":
 		names = append(common, "epoch", "removed", "stay", "commitment", "keys")
-	case "snailfish.recovery.v1":
+	case "snailfish.recovery.v2":
 		names = append(common, "recovery", "proof", "keys")
-	case "snailfish.device.v1", "snailfish.level.v1":
+	case "snailfish.device.v2", "snailfish.level.v2":
 		names = append(common, "level")
-	case "snailfish.change.v1":
+	case "snailfish.change.v2":
 		names = append(common, "epoch", "change_id", "ciphertext")
-	case "snailfish.snapshot.v1":
+	case "snailfish.snapshot.v2":
 		names = append(common, "epoch", "state", "ciphertext")
-	case "snailfish.accept.v1":
+	case "snailfish.accept.v2":
 		names = append(common, "snapshot", "applied")
-	case "snailfish.checkpoint.v1":
+	case "snailfish.checkpoint.v2":
 		names = []string{"log", "author", "position", "digest"}
-	case "snailfish.delete.v1":
+	case "snailfish.delete.v2":
 		names = []string{"log", "author", "head", "expires"}
-	case "snailfish.confirm.v1":
+	case "snailfish.confirm.v2":
 		names = []string{"session", "trusted", "device", "trusted_nonce", "new_nonce"}
 	default:
 		return fmt.Errorf("unknown payload type %q", ptype)
@@ -649,7 +649,7 @@ func validatePayload(ptype string, raw []byte) error {
 		return r.err
 	}
 	// 6.3: a confirmation has no log and no author. device.sign signs it.
-	if ptype == "snailfish.confirm.v1" {
+	if ptype == "snailfish.confirm.v2" {
 		r.id("session", "e_", 16)
 		r.id("trusted", "d_", 32)
 		deviceObj(r, "device")
@@ -661,18 +661,18 @@ func validatePayload(ptype string, raw []byte) error {
 	authorT, author := r.id("author", "d_|r_", 32)
 	isRec := strings.HasPrefix(authorT, "r_")
 	switch ptype {
-	case "snailfish.checkpoint.v1":
+	case "snailfish.checkpoint.v2":
 		r.num("position", 1, maxInt)
 		r.bin("digest", 32, 0)
 		deviceOnly(r, isRec)
 		return r.err
-	case "snailfish.delete.v1":
+	case "snailfish.delete.v2":
 		r.pos("head", 0)
 		r.num("expires", 0, maxInt)
 		return r.err
 	}
 	base := r.pos("base", 0)
-	if ptype == "snailfish.genesis.v1" {
+	if ptype == "snailfish.genesis.v2" {
 		if base.n != 0 || (r.err == nil && !bytes.Equal(base.d, sha(frame(s("snailfish.log-root.v1"), logID)))) {
 			r.fail("rule 6.2: genesis base is not position 0 with digest(0)")
 		}
@@ -680,7 +680,7 @@ func validatePayload(ptype string, raw []byte) error {
 		r.fail("rule 6.2: base position below 1")
 	}
 	switch ptype {
-	case "snailfish.genesis.v1":
+	case "snailfish.genesis.v2":
 		if n := len(r.str("app")); n < 1 || n > 255 {
 			r.fail("rule 6.2: app length")
 		}
@@ -702,13 +702,13 @@ func validatePayload(ptype string, raw []byte) error {
 				r.fail("rule 6.2: genesis key sets are not for the device and the recovery id")
 			}
 		}
-	case "snailfish.grant.v1":
+	case "snailfish.grant.v2":
 		dev := deviceObj(r, "device")
 		ks := keySets(r, "keys")
 		if r.err == nil && (len(ks) != 1 || !bytes.Equal(ks[0].to, dev)) {
 			r.fail("rule 6.2: grant needs one key set to the new device")
 		}
-	case "snailfish.epoch.v1":
+	case "snailfish.epoch.v2":
 		e := r.num("epoch", 2, maxInt)
 		removed := idsOf(r, "removed")
 		stay := idsOf(r, "stay")
@@ -749,9 +749,9 @@ func validatePayload(ptype string, raw []byte) error {
 				r.fail("rule 6.2: key set count")
 			}
 		}
-	case "snailfish.recovery.v1":
+	case "snailfish.recovery.v2":
 		sign, seal, rid := keysObj(r, "recovery")
-		proof := r.bin("proof", 64, 0)
+		proof := r.bin("proof", compositeSigLn, 0)
 		ks := keySets(r, "keys")
 		if !isRec {
 			r.fail("rule 6.2: author is not a recovery id")
@@ -760,24 +760,24 @@ func validatePayload(ptype string, raw []byte) error {
 			if len(ks) != 1 || !bytes.Equal(ks[0].to, rid) {
 				r.fail("rule 6.2: recovery needs one key set to the new recovery id")
 			}
-			if !ed25519.Verify(sign, frame(s("snailfish.recovery-proof.v1"), logID, sign, seal), proof) {
+			if !verifySig(sign, frame(s("snailfish.recovery-proof.v1"), logID, sign, seal), proof) {
 				r.fail("rule 6.2: bad recovery proof")
 			}
 		}
-	case "snailfish.device.v1", "snailfish.level.v1":
+	case "snailfish.device.v2", "snailfish.level.v2":
 		r.num("level", 1, 65535)
 		deviceOnly(r, isRec)
-	case "snailfish.change.v1":
+	case "snailfish.change.v2":
 		r.num("epoch", 1, maxInt)
 		r.id("change_id", "c_", 16)
 		r.bin("ciphertext", -1, 40)
 		deviceOnly(r, isRec)
-	case "snailfish.snapshot.v1":
+	case "snailfish.snapshot.v2":
 		r.num("epoch", 1, maxInt)
 		r.pos("state", 0)
 		r.bin("ciphertext", -1, 40)
 		deviceOnly(r, isRec)
-	case "snailfish.accept.v1":
+	case "snailfish.accept.v2":
 		x := r.sub("snapshot", "position", "hash")
 		x.num("position", 1, maxInt)
 		x.bin("hash", 32, 0)

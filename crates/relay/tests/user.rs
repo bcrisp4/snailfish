@@ -1374,7 +1374,7 @@ fn report_ok(fx: &Fx, who: &str, applied: u64, epoch: u64) {
     assert_eq!(r.status, 200);
 }
 
-/// [VER-10], `PROTOCOL.md` 12.4, D10 item 2, with a synthetic level 2: the
+/// [VER-10], `PROTOCOL.md` 12.4, D10 item 2, with a synthetic level 3: the
 /// page lists each active device below the highest relay level as one that
 /// blocks a raise. Without this, the user would not learn which device to
 /// update before a raise.
@@ -1383,15 +1383,40 @@ fn page_lists_the_devices_that_block_a_level_raise() {
     let mut fx = Fx::new();
     fx.reopen_with(|c| {
         c.levels = snailfish_protocol::space::Levels {
-            max: 2,
+            min: 2,
+            max: 3,
             retired: &[],
         };
     });
     fx.setup_space(fx.tenant());
+    // The laptop (A) states level 3 after an engine update ([VER-7]). The
+    // phone stays at level 2.
+    let head = fx.head(fx.tenant());
+    let base = snailfish_protocol::records::Position {
+        position: head.position,
+        digest: head.digest,
+    };
+    let (_, a, _) = fx.key("A");
+    let rec = fx.sign(
+        "A",
+        "snailfish.device.v2",
+        snailfish_protocol::write::level(&fx.log_id(), &a, &base, 3),
+    );
+    let r = fx.post(
+        fx.tenant(),
+        "append",
+        format!(r#"{{"envelopes":[{rec}]}}"#).as_bytes(),
+        "A",
+    );
+    assert!(
+        String::from_utf8_lossy(&r.body).contains("stored"),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
     let (mut b, _) = signed_in(&fx);
     let page = b.home();
     assert!(
-        page.contains("device &quot;Phone&quot; in com.example.tasks blocks a raise of the protocol level to 2"),
+        page.contains("device &quot;Phone&quot; in com.example.tasks blocks a raise of the protocol level to 3"),
         "{page}"
     );
     assert!(

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -175,7 +174,7 @@ func codeOf(digits []byte) string {
 var deviceLabels = map[string]struct {
 	name  string
 	level int
-}{"A": {"Laptop", 2}, "B": {"Phone", 1}, "C": {"Tablet", 2}}
+}{"A": {"Laptop", 2}, "B": {"Phone", 2}, "C": {"Tablet", 2}}
 
 func helloDevice(p *party) string {
 	l := deviceLabels[p.name]
@@ -226,7 +225,7 @@ func acceptConfirm(env string, t transcriptJ) error {
 	if err != nil {
 		return err
 	}
-	if e.ptype != "snailfish.confirm.v1" {
+	if e.ptype != "snailfish.confirm.v2" {
 		return fmt.Errorf("payload type %q", e.ptype)
 	}
 	if err := validatePayload(e.ptype, e.payload); err != nil {
@@ -236,7 +235,7 @@ func acceptConfirm(env string, t transcriptJ) error {
 	m := v.(map[string]any)
 	dev := m["device"].(map[string]any)
 	sign, _ := decodeB64(dev["sign"].(string))
-	if !ed25519.Verify(sign, pae(e.ptype, e.payload), e.sig) {
+	if !verifySig(sign, pae(e.ptype, e.payload), e.sig) {
 		return errors.New("signature does not verify with device.sign")
 	}
 	hv, err := parseStrict([]byte(t.NewDevice))
@@ -388,7 +387,7 @@ func buildEnroll(w *world) (*enrollJ, error) {
 	}
 	ok := confirmOf(main)
 	f := splitFields(ok)
-	ct := "snailfish.confirm.v1"
+	ct := "snailfish.confirm.v2"
 	rev := fields{}
 	for i := len(f) - 1; i >= 0; i-- {
 		rev = append(rev, f[i])
@@ -405,7 +404,7 @@ func buildEnroll(w *world) (*enrollJ, error) {
 		conf("session-uppercase-hex", "6.3", ct, f.set("session", q("e_"+strings.ToUpper(hx(sid)))).render(), w.C, false),
 		conf("session-wrong-prefix", "6.3", ct, f.set("session", q("l_"+hx(sid))).render(), w.C, false),
 		conf("signed-by-trusted-device", "11.2", ct, ok, w.A, false),
-		conf("wrong-payload-type", "11.2", "snailfish.checkpoint.v1", ok, w.C, false),
+		conf("wrong-payload-type", "11.2", "snailfish.checkpoint.v2", ok, w.C, false),
 		conf("other-session", "11.2", ct, f.set("session", q(sessionText(enrollSeed("session-2")[:16]))).render(), w.C, false),
 		conf("other-trusted", "11.2", ct, f.set("trusted", q(w.B.idText)).render(), w.C, false),
 		conf("device-differs-from-hello", "11.2", ct, f.set("device", deviceRaw(w.C, "Other tablet", 2)).render(), w.C, false),
@@ -507,14 +506,14 @@ func checkEnrollOracle(e *enrollJ, w *world) error {
 		}
 		sg := w.byName[c.Signer]
 		pe, err := parseEnvelope(c.Envelope)
-		if sg == nil || err != nil || string(pe.payload) != c.Payload || !ed25519.Verify(sg.signPk, pae(pe.ptype, pe.payload), pe.sig) {
+		if sg == nil || err != nil || string(pe.payload) != c.Payload || !verifySig(sg.signPk, pae(pe.ptype, pe.payload), pe.sig) {
 			return fmt.Errorf("confirmation %s: envelope does not hold the payload signed by %s", c.Name, c.Signer)
 		}
 		err = acceptConfirm(c.Envelope, t)
 		if (err == nil) != c.Valid {
 			return fmt.Errorf("confirmation %s: valid=%v but the 11.2 check says %v", c.Name, c.Valid, err)
 		}
-		perr := validatePayload("snailfish.confirm.v1", []byte(c.Payload))
+		perr := validatePayload("snailfish.confirm.v2", []byte(c.Payload))
 		switch c.Rule {
 		case "":
 			valid++

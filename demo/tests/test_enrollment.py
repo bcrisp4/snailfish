@@ -71,7 +71,7 @@ def app_key_of(device: Path) -> bytes:
     of its item."""
     item = key_store(device).load(space_of(device)["log_id"])
     assert item is not None
-    return item[64:]
+    return item[96:]
 
 
 def test_new_device_joins_and_the_relay_refuses_an_unknown_key(
@@ -166,7 +166,7 @@ class SubstitutingRelay:
             "sign": b64(sign),
             "seal": b64(seal),
             "name": name,
-            "level": 1,
+            "level": 2,
         }
 
     def rewrite(self, path: str, body: bytes) -> bytes:

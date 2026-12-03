@@ -229,17 +229,6 @@ final class VectorTests: XCTestCase {
         }
     }
 
-    func testCctvEd25519() throws {
-        let vectors = try XCTUnwrap(loadVector("third_party/cctv-ed25519.json") as? [[String: Any]])
-        XCTAssertEqual(vectors.count, 914)
-        let allowed: Set<String> = ["low_order_component_A", "low_order_component_R"]
-        for t in vectors {
-            let flags = Set((t["flags"] as? [String]) ?? [])
-            let got = ed25519Verify(publicKey: try hex(t["key"]), msg: Data(try str(t["msg"]).utf8), signature: try hex(t["sig"]))
-            XCTAssertEqual(got, flags.isSubset(of: allowed), "vector \(t["number"] ?? "?")")
-        }
-    }
-
     func testEnrollmentVectors() throws {
         let v = try dict(loadVector("enroll.json"))
         for c in try list(v["codes"]) {
@@ -293,10 +282,10 @@ final class VectorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         var ka = try newDeviceKeys()
         let kb = try newDeviceKeys()
-        XCTAssertEqual([ka.signSeed.count, ka.sealSeed.count, ka.appKey.count], [32, 32, 32])
+        XCTAssertEqual([ka.signSeed.count, ka.sealSeed.count, ka.appKey.count], [64, 32, 32])
         let setup = try createSpace(appId: "com.example.tasks", first: NewDevice(keys: ka, name: "A"))
         XCTAssertEqual(setup.envelopes.count, 1)
-        XCTAssertEqual(try parseEnvelope(text: Data(setup.envelopes[0].utf8)).payloadType, "snailfish.genesis.v1")
+        XCTAssertEqual(try parseEnvelope(text: Data(setup.envelopes[0].utf8)).payloadType, "snailfish.genesis.v2")
         // A new device shows the session: its payload names role n.
         let enrollment = try NewEnrollment(relayUrl: "https://r.example", keys: kb, name: "B", scanned: nil)
         let payload = try XCTUnwrap(try enrollment.payload())
@@ -348,7 +337,7 @@ final class VectorTests: XCTestCase {
         try sync.handleResponse(
             status: 200,
             headers: [Header(name: "snailfish-time", value: "1767225600")],
-            body: Data(#"{"levels":[1],"limits":{"max_request_bytes":4194304,"max_change_bytes":65536,"max_snapshot_bytes":16777216,"max_append_envelopes":100,"max_fetch_entries":500},"time":1767225600}"#.utf8))
+            body: Data(#"{"levels":[2],"limits":{"max_request_bytes":4194304,"max_change_bytes":65536,"max_snapshot_bytes":16777216,"max_append_envelopes":100,"max_fetch_entries":500},"time":1767225600}"#.utf8))
         let create = try XCTUnwrap(try sync.nextRequest())
         XCTAssertEqual(create.method, "PUT")
         XCTAssertEqual(create.url, "https://r.example/v1/t/" + space.tenant + "/s/" + setup.logId)
@@ -371,7 +360,7 @@ final class VectorTests: XCTestCase {
         _ = try held.nextRequest()
         try held.handleResponse(
             status: 200, headers: [],
-            body: Data(#"{"levels":[1],"limits":{"max_request_bytes":4194304,"max_change_bytes":65536,"max_snapshot_bytes":16777216,"max_append_envelopes":100,"max_fetch_entries":500},"time":1767225600}"#.utf8))
+            body: Data(#"{"levels":[2],"limits":{"max_request_bytes":4194304,"max_change_bytes":65536,"max_snapshot_bytes":16777216,"max_append_envelopes":100,"max_fetch_entries":500},"time":1767225600}"#.utf8))
         let put = try XCTUnwrap(try held.nextRequest())
         XCTAssertEqual(put.method, "PUT")
         try held.handleResponse(status: 201, headers: [], body: Data(#"{"position":1,"digest":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}"#.utf8))

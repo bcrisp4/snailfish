@@ -55,7 +55,7 @@ pub(crate) fn compaction_state(db: &Connection) -> Result<Compaction, EngineErro
             .get(i.saturating_add(1))
             .map_or(Ok(i64::MAX), |(_, p)| to_i64(*p))?;
         let last: Option<i64> = db.query_row(
-            "SELECT MAX(position) FROM log WHERE payload_type = 'snailfish.change.v1'
+            "SELECT MAX(position) FROM log WHERE payload_type = 'snailfish.change.v2'
              AND position >= ?1 AND position < ?2",
             params![to_i64(*start)?, end],
             |r| r.get(0),
@@ -76,7 +76,7 @@ pub(crate) fn stub_covered(tx: &Connection, c: &Compaction) -> Result<u64, Engin
     let snaps = serde_json::to_string(&c.covered_snapshots()).map_err(storage)?;
     let n = tx.execute(
         "UPDATE log SET envelope = '' WHERE envelope != ''
-         AND ((payload_type = 'snailfish.change.v1' AND position <= ?1)
+         AND ((payload_type = 'snailfish.change.v2' AND position <= ?1)
               OR position IN (SELECT value FROM json_each(?2)))",
         params![to_i64(f)?, snaps],
     )?;
@@ -96,7 +96,7 @@ pub(crate) fn invalid_stub(db: &Connection, from: u64) -> Result<Option<u64>, En
         .collect::<Result<_, _>>()?;
     for (p, t) in rows {
         let p = to_u64(p)?;
-        if !c.stub_valid(t == "snailfish.change.v1", p) {
+        if !c.stub_valid(t == "snailfish.change.v2", p) {
             return Ok(Some(p));
         }
     }
@@ -216,13 +216,13 @@ impl Engine {
             .map_or((0, 0), |(p, s)| (*p, s.state));
         let (n, bytes): (i64, i64) = self.db.query_row(
             "SELECT count(*), COALESCE(SUM(length(CAST(envelope AS BLOB))), 0) FROM log
-             WHERE payload_type = 'snailfish.change.v1' AND position > ?1",
+             WHERE payload_type = 'snailfish.change.v2' AND position > ?1",
             [to_i64(last_state)?],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let epochs: Vec<i64> = {
             let mut st = self.db.prepare(
-                "SELECT position FROM log WHERE payload_type = 'snailfish.epoch.v1' AND position > ?1",
+                "SELECT position FROM log WHERE payload_type = 'snailfish.epoch.v2' AND position > ?1",
             )?;
             st.query_map([to_i64(last_pos)?], |r| r.get(0))?
                 .collect::<Result<_, _>>()?
@@ -288,7 +288,7 @@ impl Engine {
             };
             return Ok(false);
         }
-        self.add_record("snapshot", "snailfish.snapshot.v1", &payload)?;
+        self.add_record("snapshot", "snailfish.snapshot.v2", &payload)?;
         Ok(true)
     }
 
@@ -296,12 +296,12 @@ impl Engine {
     /// does not decrypt.
     #[cfg(test)]
     pub(crate) fn add_record_for_test(&self, payload: &[u8]) {
-        self.add_record("snapshot", "snailfish.snapshot.v1", payload)
+        self.add_record("snapshot", "snailfish.snapshot.v2", payload)
             .unwrap();
     }
 
     fn add_record(&self, kind: &str, ptype: &str, payload: &[u8]) -> Result<(), EngineError> {
-        let sig = self.sign.sign_record(ptype, payload);
+        let sig = self.sign.sign_record(ptype, payload)?;
         let json = envelope::write_json(ptype, payload, &sig, &self.device_id());
         let rh = Envelope::parse(json.as_bytes())
             .map_err(storage)?
@@ -374,7 +374,7 @@ impl Engine {
     /// [`EngineError::Storage`].
     pub fn accept_snapshot(&mut self, position: u64, ok: bool) -> Result<(), EngineError> {
         let env = stored_envelope(&self.db, position)?
-            .filter(|e| e.payload_type == "snailfish.snapshot.v1")
+            .filter(|e| e.payload_type == "snailfish.snapshot.v2")
             .ok_or_else(|| EngineError::Invalid("no snapshot at the position".into()))?;
         self.db.execute(
             "INSERT OR IGNORE INTO checked (position) VALUES (?1)",
@@ -401,7 +401,7 @@ impl Engine {
                 digest,
             },
         );
-        self.add_record("accept", "snailfish.accept.v1", &payload)
+        self.add_record("accept", "snailfish.accept.v2", &payload)
     }
 
     /// The usable snapshot, decrypted ([CMP-8]). `None` if the verified log

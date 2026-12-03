@@ -6,9 +6,9 @@
 use std::path::PathBuf;
 
 use serde_json::Value;
+use snailfish_protocol::composite::SecretKey;
 use snailfish_protocol::encoding::decode_id;
 use snailfish_protocol::envelope::Envelope;
-use snailfish_protocol::sig::SecretKey;
 use snailfish_protocol::space::{
     Accepted, Levels, MemorySpace, Mode, Refusal, SpaceView, Verdict, check_append,
     check_append_at, check_genesis,
@@ -37,11 +37,11 @@ fn device(v: &Value, name: &str) -> ([u8; 32], SecretKey) {
         .find(|d| d["name"] == name)
         .unwrap();
     let id = decode_id::<32>(d["id"].as_str().unwrap(), "d_").unwrap();
-    let seed: [u8; 32] = hex::decode(d["sign_seed"].as_str().unwrap())
+    let seed: [u8; 64] = hex::decode(d["sign_seed"].as_str().unwrap())
         .unwrap()
         .try_into()
         .unwrap();
-    (id, SecretKey::from_seed(&seed))
+    (id, SecretKey::from_bytes(&seed))
 }
 
 fn digest(v: &Value, n: usize) -> [u8; 32] {
@@ -116,7 +116,7 @@ fn known_and_conflict_name_the_original_position() {
     let mut payload = e3.payload.clone();
     payload.push(b' ');
     let other = Envelope {
-        sig: ka.sign_record(&e3.payload_type, &payload),
+        sig: Box::new(ka.sign_record(&e3.payload_type, &payload).unwrap()),
         payload,
         payload_type: e3.payload_type.clone(),
     };
@@ -301,6 +301,16 @@ fn writer_gives_go_payload_bytes() {
 /// The genesis record of the Go log, rewritten with write level `level` and
 /// signed by recovery key R1.
 fn genesis_at_level(v: &Value, level: u64) -> Envelope {
+    genesis_with(v, level, None)
+}
+
+/// The genesis record of the Go log at write level 2, with the first device
+/// at `device_level`, signed by recovery key R1.
+fn genesis_with_device_level(v: &Value, device_level: u64) -> Envelope {
+    genesis_with(v, 2, Some(device_level))
+}
+
+fn genesis_with(v: &Value, level: u64, device_level: Option<u64>) -> Envelope {
     use snailfish_protocol::records::{Body, parse_payload};
     use snailfish_protocol::write;
     let e = env(v, 1);
@@ -316,6 +326,10 @@ fn genesis_at_level(v: &Value, level: u64) -> Envelope {
     else {
         panic!("entry 1 is a genesis record");
     };
+    let mut device = device.clone();
+    if let Some(l) = device_level {
+        device.level = l;
+    }
     let payload = write::genesis(
         &r.log,
         &r.author,
@@ -324,20 +338,22 @@ fn genesis_at_level(v: &Value, level: u64) -> Envelope {
             app,
             recovery,
             level,
-            device,
+            device: &device,
             commitment,
             keys,
         },
     );
-    let seed: [u8; 32] = hex::decode(v["recovery"][0]["sign_seed"].as_str().unwrap())
+    let seed: [u8; 64] = hex::decode(v["recovery"][0]["sign_seed"].as_str().unwrap())
         .unwrap()
         .try_into()
         .unwrap();
-    let sig = SecretKey::from_seed(&seed).sign_record(&e.payload_type, &payload);
+    let sig = SecretKey::from_bytes(&seed)
+        .sign_record(&e.payload_type, &payload)
+        .unwrap();
     Envelope {
         payload_type: e.payload_type,
         payload,
-        sig,
+        sig: Box::new(sig),
     }
 }
 
@@ -363,11 +379,11 @@ fn grant_b(v: &Value, level: u64, head: (u64, [u8; 32])) -> Envelope {
         &new_device,
         &keys[0],
     );
-    let sig = ka.sign_record(&e.payload_type, &payload);
+    let sig = ka.sign_record(&e.payload_type, &payload).unwrap();
     Envelope {
         payload_type: e.payload_type,
         payload,
-        sig,
+        sig: Box::new(sig),
     }
 }
 
@@ -385,22 +401,55 @@ fn grant_below_the_genesis_write_level_is_refused() {
     s.apply(&g);
     assert_eq!(s.state.level, 2);
     let head = (1, g.digest);
-    // D5: a synthetic level 2 with the types of level 1.
-    let two = Levels {
-        max: 2,
-        retired: &[],
-    };
-    match check_append_at(&s, &grant_b(&v, 1, head), relay(a), &two) {
+    // A device of release 0.2 states level 1.
+    match check_append(&s, &grant_b(&v, 1, head), relay(a)) {
         Verdict::Refused(Refusal::InvalidRecord(why)) => assert!(why.contains("write level")),
         other => panic!("expected invalid_record, got {other:?}"),
     }
-    stored(check_append_at(&s, &grant_b(&v, 2, head), relay(a), &two));
-    // A verifier that knows only level 1 cannot judge a record at write
-    // level 2 ([VER-9]).
+    stored(check_append(&s, &grant_b(&v, 2, head), relay(a)));
+    // A verifier that knows only level 2 cannot judge a record at write
+    // level 3 ([VER-9]). D5: a synthetic level 3 with the types of level 2.
+    let three = Levels {
+        min: 2,
+        max: 3,
+        retired: &[],
+    };
+    let mut s3 = MemorySpace::new(log);
+    s3.apply(&g);
+    s3.state.level = 3;
+    stored(check_append_at(
+        &s3,
+        &grant_b(&v, 3, head),
+        relay(a),
+        &three,
+    ));
     assert_eq!(
-        check_append(&s, &grant_b(&v, 2, head), relay(a)),
+        check_append(&s3, &grant_b(&v, 3, head), relay(a)),
         Verdict::Refused(Refusal::Unsupported)
     );
+}
+
+/// `PROTOCOL.md` 6.2 and 10.5, [VER-6]: a genesis record must name level 2,
+/// the only level of this crate. Without this, a relay of release 0.3 would
+/// store a space at level 1, the Ed25519 formats of release 0.2, or at a
+/// level whose record set it does not know.
+#[test]
+fn genesis_outside_level_2_is_refused() {
+    let v = vectors();
+    let log = decode_id::<16>(v["log"]["log_id"].as_str().unwrap(), "l_").unwrap();
+    let (a, _) = device(&v, "A");
+    assert!(check_genesis(&genesis_at_level(&v, 2), &log, Some(&a)).is_ok());
+    for level in [1, 3, 65535] {
+        match check_genesis(&genesis_at_level(&v, level), &log, Some(&a)) {
+            Err(Refusal::InvalidRecord(why)) => assert!(why.contains("level"), "{why}"),
+            other => panic!("level {level}: expected invalid_record, got {other:?}"),
+        }
+    }
+    // A first device of release 0.2 states level 1.
+    match check_genesis(&genesis_with_device_level(&v, 1), &log, Some(&a)) {
+        Err(Refusal::InvalidRecord(why)) => assert!(why.contains("device level"), "{why}"),
+        other => panic!("device level 1: expected invalid_record, got {other:?}"),
+    }
 }
 
 /// [DLV-5] A change of exactly `max_change_bytes` is stored. One byte more is
@@ -424,10 +473,10 @@ fn change_size_limit_is_inclusive() {
         &[0x77; 16],
         &[9; 100],
     );
-    let ty = "snailfish.change.v1";
+    let ty = "snailfish.change.v2";
     let env = Envelope {
         payload_type: ty.to_owned(),
-        sig: ka.sign_record(ty, &payload),
+        sig: Box::new(ka.sign_record(ty, &payload).unwrap()),
         payload,
     };
     let at = |max| Mode::Relay {
@@ -511,11 +560,11 @@ fn recovery(v: &Value, name: &str) -> ([u8; 32], SecretKey) {
         .find(|r| r["name"] == name)
         .unwrap();
     let id = decode_id::<32>(r["id"].as_str().unwrap(), "r_").unwrap();
-    let seed: [u8; 32] = hex::decode(r["sign_seed"].as_str().unwrap())
+    let seed: [u8; 64] = hex::decode(r["sign_seed"].as_str().unwrap())
         .unwrap()
         .try_into()
         .unwrap();
-    (id, SecretKey::from_seed(&seed))
+    (id, SecretKey::from_bytes(&seed))
 }
 
 /// The grant of B at position 2, signed again by the key `key` as the
@@ -539,7 +588,7 @@ fn recovery_grant_b(v: &Value, rid: [u8; 32], key: &SecretKey) -> Envelope {
         &keys[0],
     );
     Envelope {
-        sig: key.sign_record(&e.payload_type, &payload),
+        sig: Box::new(key.sign_record(&e.payload_type, &payload).unwrap()),
         payload_type: e.payload_type,
         payload,
     }
@@ -588,7 +637,10 @@ fn overlay_reads_the_recovery_key_of_the_log() {
     let mut g = MemorySpace::new(log);
     g.apply(&check_genesis(&env(&v, 1), &log, Some(&a)).unwrap());
     let overlay = snailfish_protocol::space::Overlay::new(&g);
-    assert_eq!(SpaceView::recovery_key(&overlay, &r1), Some(k1.public()));
+    assert_eq!(
+        SpaceView::recovery_key(&overlay, &r1),
+        Some(Box::new(k1.public()))
+    );
     assert_eq!(SpaceView::recovery_key(&overlay, &r2), None);
     let grant = recovery_grant_b(&v, r1, &k1);
     assert!(matches!(
@@ -618,11 +670,11 @@ fn accept_names_the_snapshot_and_an_applied_entry_up_to_its_base() {
         digest: snap.digest,
     };
     let accept = |hash: &[u8; 32], applied: &Position| {
-        let ty = "snailfish.accept.v1";
+        let ty = "snailfish.accept.v2";
         let payload = write::accept(&s.log_id, &a, &base, 4, hash, applied);
         Envelope {
             payload_type: ty.to_owned(),
-            sig: ka.sign_record(ty, &payload),
+            sig: Box::new(ka.sign_record(ty, &payload).unwrap()),
             payload,
         }
     };

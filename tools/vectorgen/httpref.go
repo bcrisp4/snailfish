@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -38,8 +37,8 @@ type space struct {
 	logText    string
 	logID      []byte
 	entries    []spEntry
-	active     map[string]ed25519.PublicKey // device ID text to signing key
-	recovery   map[string]ed25519.PublicKey // the current recovery ID text to its signing key (10.2)
+	active     map[string][]byte // device ID text to signing key
+	recovery   map[string][]byte // the current recovery ID text to its signing key (10.2)
 	writeLevel int64
 	changes    map[string]chgRef // change ID text to the stored change
 	inRequest  bool              // an append request runs, for the mutant quota-ignores-request
@@ -78,11 +77,11 @@ func isSecurity(ptype string) bool {
 func (sp *space) clone() *space {
 	c := *sp
 	c.entries = append([]spEntry{}, sp.entries...)
-	c.active = map[string]ed25519.PublicKey{}
+	c.active = map[string][]byte{}
 	for k, v := range sp.active {
 		c.active[k] = v
 	}
-	c.recovery = map[string]ed25519.PublicKey{}
+	c.recovery = map[string][]byte{}
 	for k, v := range sp.recovery {
 		c.recovery[k] = v
 	}
@@ -158,13 +157,13 @@ func (r *record) base() (int, []byte) {
 }
 
 func (r *record) changeID() string {
-	if r.ptype == "snailfish.change.v1" {
+	if r.ptype == "snailfish.change.v2" {
 		return r.str("change_id")
 	}
 	return ""
 }
 
-func (r *record) device() (id string, sign ed25519.PublicKey, level int64) {
+func (r *record) device() (id string, sign []byte, level int64) {
 	d, _ := r.m["device"].(map[string]any)
 	id, _ = d["id"].(string)
 	sg, _ := decodeB64(fmt.Sprint(d["sign"]))
@@ -180,7 +179,7 @@ func (sp *space) push(r *record) int {
 		sp.changes[id] = chgRef{hx(r.rh), n}
 		sp.changeAt[n] = id
 	}
-	countAll := sp.mut != "cmp-quota-changes-only" || r.ptype == "snailfish.change.v1"
+	countAll := sp.mut != "cmp-quota-changes-only" || r.ptype == "snailfish.change.v2"
 	if !r.stub && countsBytes(r.ptype) && countAll && (sp.mut != "quota-ignores-request" || !sp.inRequest) {
 		sp.used += r.envLen
 	}
@@ -197,7 +196,7 @@ func (sp *space) push(r *record) int {
 		sp.secUsed += r.envLen
 	}
 	switch r.ptype {
-	case "snailfish.genesis.v1":
+	case "snailfish.genesis.v2":
 		id, sg, level := r.device()
 		sp.active[id] = sg
 		sp.devLevel[id] = level
@@ -205,26 +204,26 @@ func (sp *space) push(r *record) int {
 		sp.epoch = 1
 		rec, _ := r.m["recovery"].(map[string]any)
 		rk, _ := decodeB64(fmt.Sprint(rec["sign"]))
-		sp.recovery = map[string]ed25519.PublicKey{r.str("author"): rk}
-	case "snailfish.grant.v1":
+		sp.recovery = map[string][]byte{r.str("author"): rk}
+	case "snailfish.grant.v2":
 		id, sg, level := r.device()
 		sp.active[id] = sg
 		sp.devLevel[id] = level
-	case "snailfish.epoch.v1":
+	case "snailfish.epoch.v2":
 		for _, x := range r.list("removed") {
 			delete(sp.active, x)
 			sp.removed[x] = true
 		}
 		sp.epoch, _ = r.m["epoch"].(int64)
-	case "snailfish.recovery.v1":
+	case "snailfish.recovery.v2":
 		for old := range sp.recovery {
 			sp.retired[old] = true
 		}
 		rid, rk := r.recoveryKeys()
-		sp.recovery = map[string]ed25519.PublicKey{rid: rk}
-	case "snailfish.device.v1":
+		sp.recovery = map[string][]byte{rid: rk}
+	case "snailfish.device.v2":
 		sp.devLevel[r.str("author")], _ = r.m["level"].(int64)
-	case "snailfish.level.v1":
+	case "snailfish.level.v2":
 		sp.writeLevel, _ = r.m["level"].(int64)
 	}
 	return n
@@ -242,11 +241,11 @@ func (r *record) list(k string) []string {
 
 // recoveryKeys is the recovery ID text and the signing key of the `recovery`
 // keys of a recovery record.
-func (r *record) recoveryKeys() (string, ed25519.PublicKey) {
+func (r *record) recoveryKeys() (string, []byte) {
 	rec, _ := r.m["recovery"].(map[string]any)
 	sg, _ := decodeB64(fmt.Sprint(rec["sign"]))
 	se, _ := decodeB64(fmt.Sprint(rec["seal"]))
-	return "r_" + hx(sha(frame(s("snailfish.recovery-id.v1"), sg, se))), sg
+	return "r_" + hx(sha(frame(s("snailfish.recovery-id.v2"), sg, se))), sg
 }
 
 // keySetEpochs is the `to` and `epochs` of each key set of the payload.
@@ -279,11 +278,16 @@ func allEpochs(es []int64, n int64) bool {
 	return true
 }
 
-// level1 is the set of record types of level 1 (PROTOCOL.md 6.2): every v1 type.
-var level1 = map[string]bool{
-	"snailfish.genesis.v1": true, "snailfish.grant.v1": true, "snailfish.epoch.v1": true,
-	"snailfish.recovery.v1": true, "snailfish.device.v1": true, "snailfish.level.v1": true,
-	"snailfish.change.v1": true, "snailfish.snapshot.v1": true, "snailfish.accept.v1": true,
+// relayLevel is the highest level of the reference relay. It is the only
+// level that it knows (PROTOCOL.md 6.2).
+const relayLevel = 2
+
+// level2 is the set of record types of level 2, the only level (PROTOCOL.md 6.2):
+// every v2 type. A v1 type is unknown.
+var level2 = map[string]bool{
+	"snailfish.genesis.v2": true, "snailfish.grant.v2": true, "snailfish.epoch.v2": true,
+	"snailfish.recovery.v2": true, "snailfish.device.v2": true, "snailfish.level.v2": true,
+	"snailfish.change.v2": true, "snailfish.snapshot.v2": true, "snailfish.accept.v2": true,
 }
 
 // newSpaceFromEnvelopes replays a log of genesis and grant and change records
@@ -293,9 +297,9 @@ func newSpaceFromEnvelopes(logText string, envs []string) (*space, error) {
 	if err != nil {
 		return nil, err
 	}
-	sp := &space{logText: logText, logID: logID, active: map[string]ed25519.PublicKey{}, recovery: map[string]ed25519.PublicKey{},
+	sp := &space{logText: logText, logID: logID, active: map[string][]byte{}, recovery: map[string][]byte{},
 		changes: map[string]chgRef{}, reports: map[string]report{}, removed: map[string]bool{}, retired: map[string]bool{},
-		devLevel: map[string]int64{}, maxLevel: 1, reserve: defaultReserve, secCount: map[string]int{}, changeAt: map[int]string{}}
+		devLevel: map[string]int64{}, maxLevel: relayLevel, reserve: defaultReserve, secCount: map[string]int{}, changeAt: map[int]string{}}
 	for i, env := range envs {
 		n := i + 1
 		r, err := parseRecord(env)
@@ -307,15 +311,15 @@ func newSpaceFromEnvelopes(logText string, envs []string) (*space, error) {
 		}
 		bn, bd := r.base()
 		author := r.str("author")
-		var key ed25519.PublicKey
+		var key []byte
 		if n == 1 {
-			if r.ptype != "snailfish.genesis.v1" {
+			if r.ptype != "snailfish.genesis.v2" {
 				return nil, errors.New("position 1 is not genesis")
 			}
 			rec := r.m["recovery"].(map[string]any)
 			key, _ = decodeB64(fmt.Sprint(rec["sign"]))
 		} else {
-			if r.ptype == "snailfish.genesis.v1" {
+			if r.ptype == "snailfish.genesis.v2" {
 				return nil, fmt.Errorf("position %d: second genesis", n)
 			}
 			if bn < 1 || bn >= n || !bytes.Equal(bd, sp.digestAt(bn)) {
@@ -325,7 +329,7 @@ func newSpaceFromEnvelopes(logText string, envs []string) (*space, error) {
 				return nil, fmt.Errorf("position %d: author is not active", n)
 			}
 		}
-		if !ed25519.Verify(key, pae(r.ptype, r.payload), r.sig) {
+		if !verifySig(key, pae(r.ptype, r.payload), r.sig) {
 			return nil, fmt.Errorf("position %d: signature does not verify", n)
 		}
 		sp.push(r)
@@ -382,10 +386,10 @@ func (sp *space) appendOne(keyid, env string, lim limitsJ) result {
 		return refuse("on_hold")
 	}
 	// 4
-	if r.ptype == "snailfish.change.v1" && len(r.payload) > lim.MaxChangeBytes {
+	if r.ptype == "snailfish.change.v2" && len(r.payload) > lim.MaxChangeBytes {
 		return refuse("too_large")
 	}
-	if r.ptype == "snailfish.snapshot.v1" && len(r.payload) > lim.MaxSnapshotBytes && sp.mut != "cmp-no-snapshot-limit" {
+	if r.ptype == "snailfish.snapshot.v2" && len(r.payload) > lim.MaxSnapshotBytes && sp.mut != "cmp-no-snapshot-limit" {
 		return refuse("too_large")
 	}
 	// 5 to 13
@@ -402,14 +406,14 @@ func (sp *space) appendOne(keyid, env string, lim limitsJ) result {
 		return refuse("security_limit")
 	}
 	// 16
-	if (r.ptype == "snailfish.change.v1" || sp.mut == "quota-checks-security") && sp.quota > 0 && sp.used+r.envLen > sp.quota && sp.mut != "no-quota" {
+	if (r.ptype == "snailfish.change.v2" || sp.mut == "quota-checks-security") && sp.quota > 0 && sp.used+r.envLen > sp.quota && sp.mut != "no-quota" {
 		return refuse("quota")
 	}
 	limit := sp.quota + snapshotReserve(lim)
 	if sp.mut == "cmp-no-reserve" {
 		limit = sp.quota
 	}
-	if (r.ptype == "snailfish.snapshot.v1" || r.ptype == "snailfish.accept.v1") && sp.quota > 0 && sp.used+r.envLen > limit {
+	if (r.ptype == "snailfish.snapshot.v2" || r.ptype == "snailfish.accept.v2") && sp.quota > 0 && sp.used+r.envLen > limit {
 		return refuse("quota")
 	}
 	// 17
@@ -447,7 +451,7 @@ func (sp *space) checkRules(r *record, keyid string) string {
 		return "not_active"
 	}
 	// 8
-	if len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, pae(r.ptype, r.payload), r.sig) {
+	if !verifySig(key, pae(r.ptype, r.payload), r.sig) {
 		return "invalid_record"
 	}
 	// 9
@@ -466,11 +470,11 @@ func (sp *space) checkRules(r *record, keyid string) string {
 	}
 	// 11
 	level, _ := r.m["level"].(int64)
-	if !level1[r.ptype] || ((r.ptype == "snailfish.level.v1" || r.ptype == "snailfish.device.v1") && level > sp.maxLevel && sp.mut != "level-above-max") {
+	if !level2[r.ptype] || ((r.ptype == "snailfish.level.v2" || r.ptype == "snailfish.device.v2") && level > sp.maxLevel && sp.mut != "level-above-max") {
 		return "unsupported"
 	}
 	// 12
-	if r.ptype == "snailfish.change.v1" || r.ptype == "snailfish.snapshot.v1" {
+	if r.ptype == "snailfish.change.v2" || r.ptype == "snailfish.snapshot.v2" {
 		if e, _ := r.m["epoch"].(int64); e != sp.epoch && sp.mut != "any-epoch" {
 			return "wrong_epoch"
 		}
@@ -486,11 +490,11 @@ func (sp *space) checkRules(r *record, keyid string) string {
 func (sp *space) stateOK(r *record, author string) bool {
 	to, epochs := r.keySetEpochs()
 	switch r.ptype {
-	case "snailfish.grant.v1":
+	case "snailfish.grant.v2":
 		id, _, level := r.device()
 		return sp.active[id] == nil && (!sp.removed[id] || sp.mut == "regrant-removed") &&
-			level >= sp.writeLevel && sp.keySetOK(epochs)
-	case "snailfish.epoch.v1":
+			(level >= sp.writeLevel || sp.mut == "grant-any-level") && sp.keySetOK(epochs)
+	case "snailfish.epoch.v2":
 		e, _ := r.m["epoch"].(int64)
 		removed := map[string]bool{}
 		for _, x := range r.list("removed") {
@@ -520,17 +524,17 @@ func (sp *space) stateOK(r *record, author string) bool {
 			}
 		}
 		return e == sp.epoch+1
-	case "snailfish.recovery.v1":
+	case "snailfish.recovery.v2":
 		rid, _ := r.recoveryKeys()
 		return sp.recovery[rid] == nil && !sp.retired[rid] && sp.keySetOK(epochs)
-	case "snailfish.snapshot.v1":
+	case "snailfish.snapshot.v2":
 		return sp.snapshotOK(r) || sp.mut == "cmp-any-snapshot"
-	case "snailfish.accept.v1":
+	case "snailfish.accept.v2":
 		return sp.acceptOK(r) || sp.mut == "cmp-any-accept"
-	case "snailfish.device.v1":
+	case "snailfish.device.v2":
 		level, _ := r.m["level"].(int64)
 		return level > sp.devLevel[author]
-	case "snailfish.level.v1":
+	case "snailfish.level.v2":
 		level, _ := r.m["level"].(int64)
 		if level <= sp.writeLevel {
 			return false
@@ -547,7 +551,7 @@ func (sp *space) stateOK(r *record, author string) bool {
 // authorKey is the signing key of an author of 10.6 steps 7 and 8: an active
 // device, or the current recovery ID of the space (10.2). It is nil for each
 // other author.
-func (sp *space) authorKey(author string) ed25519.PublicKey {
+func (sp *space) authorKey(author string) []byte {
 	if strings.HasPrefix(author, "r_") {
 		return sp.recovery[author]
 	}
@@ -748,7 +752,7 @@ func (sp *space) overlay(ss *repairSession) *space {
 	for _, r := range ss.staged {
 		if !sp.headChanged(ss) {
 			o.push(r)
-		} else if r.ptype == "snailfish.grant.v1" {
+		} else if r.ptype == "snailfish.grant.v2" {
 			id, sg, _ := r.device()
 			o.active[id] = sg
 		}
@@ -1317,7 +1321,7 @@ type relayState struct {
 	mut       string                 // a deliberate fault, as space.mut
 }
 
-var paramsRe = regexp.MustCompile(`^\("@method" "@authority" "@path" "@query" "content-digest"\);created=([1-9][0-9]*);expires=([1-9][0-9]*);nonce="([0-9a-f]{32})";keyid="((?:d|r)_[0-9a-f]{64})";alg="ed25519";tag="snailfish\.request\.v1"$`)
+var paramsRe = regexp.MustCompile(`^\("@method" "@authority" "@path" "@query" "content-digest"\);created=([1-9][0-9]*);expires=([1-9][0-9]*);nonce="([0-9a-f]{32})";keyid="((?:d|r)_[0-9a-f]{64})";alg="mldsa65-ed25519";tag="snailfish\.request\.v2"$`)
 
 var digestRe = regexp.MustCompile(`^sha-256=:([A-Za-z0-9+/]{43}=):$`)
 
@@ -1389,7 +1393,7 @@ func recoveryRoute(rq request) bool {
 }
 
 // signerKey is 8.6 steps 5 to 7.
-func (rs *relayState) signerKey(keyid string, recovery bool) (ed25519.PublicKey, string) {
+func (rs *relayState) signerKey(keyid string, recovery bool) ([]byte, string) {
 	// 5
 	if rs.blocked[keyid] && rs.mut != "no-block" {
 		return nil, "blocked"
@@ -1451,7 +1455,7 @@ func (rs *relayState) checkHeaders(rq request) (*parsedParams, []byte, string) {
 		return nil, nil, "bad_signature"
 	}
 	sig, err := decodeB64(sg[4 : len(sg)-1])
-	if err != nil || len(sig) != 64 {
+	if err != nil || len(sig) != compositeSigLn {
 		return nil, nil, "bad_signature"
 	}
 	// 3
@@ -1466,11 +1470,11 @@ func (rs *relayState) checkHeaders(rq request) (*parsedParams, []byte, string) {
 }
 
 // checkSignature is 8.6 steps 6 and 7 with the signing key of step 5.
-func (rs *relayState) checkSignature(rq request, pp *parsedParams, sig []byte, key ed25519.PublicKey) string {
+func (rs *relayState) checkSignature(rq request, pp *parsedParams, sig []byte, key []byte) string {
 	cd := headerValues(rq.headers, "content-digest")[0]
 	// 6
 	base := sigBase(strings.ToUpper(rq.method), rs.authority, rq.path, rq.query, cd, pp.line)
-	if !ed25519.Verify(key, []byte(base), sig) {
+	if !verifySig(key, []byte(base), sig) {
 		return "bad_signature"
 	}
 	// 7

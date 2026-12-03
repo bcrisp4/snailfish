@@ -5,6 +5,7 @@
 //! here is the verdict of both.
 #![cfg(test)]
 
+use snailfish_protocol::composite::SecretKey;
 use snailfish_protocol::encoding::Hash32;
 use snailfish_protocol::envelope::Envelope;
 use snailfish_protocol::keys::{
@@ -12,7 +13,6 @@ use snailfish_protocol::keys::{
 };
 use snailfish_protocol::records::{Author, Device, KeySet, Keys, Position};
 use snailfish_protocol::recovery;
-use snailfish_protocol::sig::SecretKey;
 use snailfish_protocol::space::{
     Levels, MemorySpace, Mode, Refusal, SpaceView, Verdict, check_append, check_append_at,
     check_genesis,
@@ -29,10 +29,10 @@ struct Party {
 }
 
 fn party(n: u8) -> Party {
-    let sign = SecretKey::from_seed(&[n; 32]);
+    let sign = SecretKey::from_seeds(&[n; 32], &[n.wrapping_add(50); 32]);
     let seal_seed = [n.wrapping_add(100); 32];
     let keys = Keys {
-        sign: sign.public(),
+        sign: Box::new(sign.public()),
         seal: Box::new(seal_public(&seal_seed)),
     };
     let id = device_id(&keys.sign, &keys.seal);
@@ -46,9 +46,9 @@ fn party(n: u8) -> Party {
 
 fn recovery_party(n: u8) -> Party {
     let (sign_seed, seal_seed) = recovery::derive(&[n; 16]);
-    let sign = SecretKey::from_seed(&sign_seed);
+    let sign = SecretKey::from_bytes(&sign_seed);
     let keys = Keys {
-        sign: sign.public(),
+        sign: Box::new(sign.public()),
         seal: Box::new(seal_public(&seal_seed)),
     };
     let id = recovery_id(&keys.sign, &keys.seal);
@@ -113,13 +113,13 @@ impl Space {
             &write::Genesis {
                 app: "com.example.tasks",
                 recovery: &r.keys,
-                level: 1,
+                level: 2,
                 device: &device_obj(a, level),
                 commitment: &key_commitment(&LOG, 1, &k1),
                 keys: &ks,
             },
         );
-        let env = sign(r, "snailfish.genesis.v1", payload);
+        let env = sign(r, "snailfish.genesis.v2", payload);
         let mut s = MemorySpace::new(LOG);
         s.apply(&check_genesis(&env, &LOG, Some(&a.id)).unwrap());
         Self {
@@ -162,7 +162,7 @@ impl Space {
         let ks = key_set(to, false, &self.epochs(), &self.keys);
         sign(
             by,
-            "snailfish.grant.v1",
+            "snailfish.grant.v2",
             write::grant(&LOG, &author, &self.head(), &device_obj(to, level), &ks),
         )
     }
@@ -199,19 +199,22 @@ impl Space {
                 keys: &sorted(ks),
             },
         );
-        (sign(by, "snailfish.epoch.v1", payload), key)
+        (sign(by, "snailfish.epoch.v2", payload), key)
     }
 
     fn recovery(&self, by: &Party, new: &Party) -> Envelope {
-        let proof = new.sign.sign_raw(&recovery::proof_message(
-            &LOG,
-            &new.keys.sign,
-            &new.keys.seal[..],
-        ));
+        let proof = new
+            .sign
+            .sign(&recovery::proof_message(
+                &LOG,
+                &new.keys.sign,
+                &new.keys.seal[..],
+            ))
+            .unwrap();
         let ks = key_set(new, true, &self.epochs(), &self.keys);
         sign(
             by,
-            "snailfish.recovery.v1",
+            "snailfish.recovery.v2",
             write::recovery(
                 &LOG,
                 &Author::Recovery(by.id),
@@ -229,13 +232,13 @@ impl Space {
 
     fn change(&self, by: &Party, epoch: u64, n: u8) -> Envelope {
         let payload = write::change(&LOG, &by.id, &self.head(), epoch, &[n; 16], &[0; 40]);
-        sign(by, "snailfish.change.v1", payload)
+        sign(by, "snailfish.change.v2", payload)
     }
 }
 
 fn sign(by: &Party, ptype: &str, payload: Vec<u8>) -> Envelope {
     Envelope {
-        sig: by.sign.sign_record(ptype, &payload),
+        sig: Box::new(by.sign.sign_record(ptype, &payload).unwrap()),
         payload_type: ptype.into(),
         payload,
     }
@@ -248,9 +251,9 @@ fn invalid(v: &Verdict) -> bool {
 /// Genesis by R1 with A, then grants of B and C.
 fn three() -> (Space, Party, Party, Party, Party) {
     let (r1, a, b, c) = (recovery_party(1), party(1), party(2), party(3));
-    let mut sp = Space::new(&r1, &a, 1, Levels::CURRENT);
-    sp.push(&sp.grant(&a, false, &b, 1));
-    sp.push(&sp.grant(&a, false, &c, 1));
+    let mut sp = Space::new(&r1, &a, 2, Levels::CURRENT);
+    sp.push(&sp.grant(&a, false, &b, 2));
+    sp.push(&sp.grant(&a, false, &c, 2));
     (sp, r1, a, b, c)
 }
 
@@ -284,11 +287,11 @@ fn removal_seals_the_new_key_only_to_the_devices_that_stay() {
         Verdict::Refused(Refusal::NotActive)
     );
     assert_eq!(
-        sp.check(&sp.grant(&c, false, &party(4), 1)),
+        sp.check(&sp.grant(&c, false, &party(4), 2)),
         Verdict::Refused(Refusal::NotActive)
     );
     // [LOG-8]: a removal is final, so a grant of C again is invalid.
-    assert!(invalid(&sp.check(&sp.grant(&a, false, &c, 1))));
+    assert!(invalid(&sp.check(&sp.grant(&a, false, &c, 2))));
     // [DLV-7]: a change must use the new epoch.
     assert_eq!(
         sp.check(&sp.change(&a, 1, 2)),
@@ -306,7 +309,7 @@ fn removal_with_an_old_list_of_devices_that_stay_is_refused() {
     let (mut sp, r1, a, b, c) = three();
     let d = party(4);
     let (old, _) = sp.epoch(&a, &[&c], &[&a, &b], &r1);
-    sp.push(&sp.grant(&a, false, &d, 1));
+    sp.push(&sp.grant(&a, false, &d, 2));
     // The base of the old record is now before the grant: stale_base.
     assert_eq!(sp.check(&old), Verdict::Refused(Refusal::StaleBase));
     // The same list on the new tip still leaves out D.
@@ -345,7 +348,7 @@ fn recovery_record_replaces_the_recovery_key() {
     sp.push(&sp.recovery(&r1, &r2));
     assert!(sp.s.recovery_key(&r2.id).is_some() && sp.s.recovery_key(&r1.id).is_none());
     assert_eq!(
-        sp.check(&sp.grant(&r1, true, &party(4), 1)),
+        sp.check(&sp.grant(&r1, true, &party(4), 2)),
         Verdict::Refused(Refusal::NotActive)
     );
     assert!(invalid(&sp.check(&sp.recovery(&r2, &r1))));
@@ -371,18 +374,18 @@ fn full_recovery_grants_a_new_device_that_removes_the_old_ones() {
         let ks = key_set(&d, false, &[1], &sp.keys[..1]);
         sign(
             &r1,
-            "snailfish.grant.v1",
+            "snailfish.grant.v2",
             write::grant(
                 &LOG,
                 &Author::Recovery(r1.id),
                 &sp.head(),
-                &device_obj(&d, 1),
+                &device_obj(&d, 2),
                 &ks,
             ),
         )
     };
     assert!(invalid(&sp.check(&short)));
-    sp.push(&sp.grant(&r1, true, &d, 1));
+    sp.push(&sp.grant(&r1, true, &d, 2));
     let (env, _) = sp.epoch(&d, &[&a, &b, &c], &[&d], &r1);
     sp.push(&env);
     assert_eq!(sp.s.active_devices(), vec![d.id]);
@@ -391,59 +394,61 @@ fn full_recovery_grants_a_new_device_that_removes_the_old_ones() {
 
 /// `specs/levels/test.qnt::raiseAfterUpdatesTest`, `removalThenRaiseTest`
 /// and `downgradeRefusedTest`, [VER-7] [VER-8] [VER-10], with a synthetic
-/// level 2 (D5): a raise needs every active device at level 2. A removal of
+/// level 3 (D5): a raise needs every active device at level 3. A removal of
 /// the device below ends the block. A device record cannot lower a level.
 #[test]
 fn level_raise_needs_every_active_device() {
     let two = Levels {
-        max: 2,
+        min: 2,
+        max: 3,
         retired: &[],
     };
     let (r1, a, b, c) = (recovery_party(1), party(1), party(2), party(3));
-    let mut sp = Space::new(&r1, &a, 1, two);
-    sp.push(&sp.grant(&a, false, &b, 1));
-    sp.push(&sp.grant(&a, false, &c, 1));
-    sp.push(&sp.level("snailfish.device.v1", &a, 2));
-    sp.push(&sp.level("snailfish.device.v1", &b, 2));
-    assert!(invalid(&sp.check(&sp.level("snailfish.device.v1", &b, 2))));
-    assert!(invalid(&sp.check(&sp.level("snailfish.device.v1", &b, 1))));
-    // C is at level 1: the raise is invalid.
-    assert!(invalid(&sp.check(&sp.level("snailfish.level.v1", &a, 2))));
+    let mut sp = Space::new(&r1, &a, 2, two);
+    sp.push(&sp.grant(&a, false, &b, 2));
+    sp.push(&sp.grant(&a, false, &c, 2));
+    sp.push(&sp.level("snailfish.device.v2", &a, 3));
+    sp.push(&sp.level("snailfish.device.v2", &b, 3));
+    assert!(invalid(&sp.check(&sp.level("snailfish.device.v2", &b, 3))));
+    assert!(invalid(&sp.check(&sp.level("snailfish.device.v2", &b, 2))));
+    // C is at level 2: the raise is invalid.
+    assert!(invalid(&sp.check(&sp.level("snailfish.level.v2", &a, 3))));
     let (env, key) = sp.epoch(&a, &[&c], &[&a, &b], &r1);
     sp.push(&env);
     sp.keys.push(key);
-    sp.push(&sp.level("snailfish.level.v1", &a, 2));
-    assert_eq!(sp.s.state.level, 2);
+    sp.push(&sp.level("snailfish.level.v2", &a, 3));
+    assert_eq!(sp.s.state.level, 3);
     // A grant below the new write level is invalid ([VER-8], Enrollment).
-    assert!(invalid(&sp.check(&sp.grant(&a, false, &party(4), 1))));
+    assert!(invalid(&sp.check(&sp.grant(&a, false, &party(4), 2))));
     // A level above the highest level of the verifier is unsupported.
     assert_eq!(
-        sp.check(&sp.level("snailfish.device.v1", &a, 3)),
+        sp.check(&sp.level("snailfish.device.v2", &a, 4)),
         Verdict::Refused(Refusal::Unsupported)
     );
-    // With only level 1, a raise to 2 is unsupported (production).
+    // With only level 2, a raise to 3 is unsupported (production).
     assert_eq!(
-        check_append(&sp.s, &sp.level("snailfish.level.v1", &a, 3), Mode::Verify),
+        check_append(&sp.s, &sp.level("snailfish.level.v2", &a, 4), Mode::Verify),
         Verdict::Refused(Refusal::Unsupported)
     );
 }
 
 /// `specs/levels/test.qnt::lowLevelRefusedTest`, [VER-9]: after a raise, a
 /// record type that the new write level drops is `unsupported`. The
-/// synthetic level 2 drops `snailfish.device.v1`.
+/// synthetic level 3 drops `snailfish.device.v2`.
 #[test]
 fn a_type_that_the_write_level_drops_is_unsupported() {
     let two = Levels {
-        max: 2,
-        retired: &[("snailfish.device.v1", 2)],
+        min: 2,
+        max: 3,
+        retired: &[("snailfish.device.v2", 3)],
     };
     let (r1, a) = (recovery_party(1), party(1));
-    let mut sp = Space::new(&r1, &a, 2, two);
-    let device_record = sp.level("snailfish.device.v1", &a, 2);
+    let mut sp = Space::new(&r1, &a, 3, two);
+    let device_record = sp.level("snailfish.device.v2", &a, 3);
     assert!(invalid(&sp.check(&device_record)));
-    sp.push(&sp.level("snailfish.level.v1", &a, 2));
+    sp.push(&sp.level("snailfish.level.v2", &a, 3));
     assert_eq!(
-        sp.check(&sp.level("snailfish.device.v1", &a, 2)),
+        sp.check(&sp.level("snailfish.device.v2", &a, 3)),
         Verdict::Refused(Refusal::Unsupported)
     );
     assert!(matches!(sp.check(&sp.change(&a, 1, 1)), Verdict::Store(_)));
@@ -483,20 +488,21 @@ fn overlay_applies_earlier_records_of_the_request() {
 }
 
 /// [LOG-8] [VER-7] [VER-8] `PROTOCOL.md` 10.6, `specs/levels/test.qnt::removalThenRaiseTest`,
-/// with a synthetic level 2 (D5): the overlay of one append request applies
+/// with a synthetic level 3 (D5): the overlay of one append request applies
 /// earlier device records, an epoch record and a level record to the later
 /// envelopes. Without this, a relay would judge the second record of one
 /// request by the levels before the first record.
 #[test]
 fn overlay_applies_earlier_level_records_of_the_request() {
     let two = Levels {
-        max: 2,
+        min: 2,
+        max: 3,
         retired: &[],
     };
     let (r1, a, b, c) = (recovery_party(1), party(1), party(2), party(3));
-    let mut sp = Space::new(&r1, &a, 1, two);
-    sp.push(&sp.grant(&a, false, &b, 1));
-    sp.push(&sp.grant(&a, false, &c, 1));
+    let mut sp = Space::new(&r1, &a, 2, two);
+    sp.push(&sp.grant(&a, false, &b, 2));
+    sp.push(&sp.grant(&a, false, &c, 2));
     let mut over = snailfish_protocol::space::Overlay::new(&sp.s);
     // Each envelope names the head after the envelopes before it, so `tip`
     // applies the same records as `over` to build them.
@@ -513,20 +519,20 @@ fn overlay_applies_earlier_level_records_of_the_request() {
         }
         v
     };
-    let env = tip.level("snailfish.device.v1", &a, 2);
+    let env = tip.level("snailfish.device.v2", &a, 3);
     assert!(matches!(send(&mut tip, &env), Verdict::Store(_)));
-    let env = tip.level("snailfish.device.v1", &b, 2);
+    let env = tip.level("snailfish.device.v2", &b, 3);
     assert!(matches!(send(&mut tip, &env), Verdict::Store(_)));
-    // C is still at level 1.
-    let env = tip.level("snailfish.level.v1", &a, 2);
+    // C is still at level 2.
+    let env = tip.level("snailfish.level.v2", &a, 3);
     assert!(invalid(&send(&mut tip, &env)));
     let (env, key) = tip.epoch(&a, &[&c], &[&a, &b], &r1);
     assert!(matches!(send(&mut tip, &env), Verdict::Store(_)));
     tip.keys.push(key);
-    let env = tip.level("snailfish.level.v1", &a, 2);
+    let env = tip.level("snailfish.level.v2", &a, 3);
     assert!(matches!(send(&mut tip, &env), Verdict::Store(_)));
     // A grant below the new write level is invalid.
-    let env = tip.grant(&a, false, &party(4), 1);
+    let env = tip.grant(&a, false, &party(4), 2);
     assert!(invalid(&send(&mut tip, &env)));
 }
 
@@ -542,12 +548,12 @@ impl Space {
         let ks = key_set(to, false, epochs, &keys);
         sign(
             by,
-            "snailfish.grant.v1",
+            "snailfish.grant.v2",
             write::grant(
                 &LOG,
                 &Author::Device(by.id),
                 &self.head(),
-                &device_obj(to, 1),
+                &device_obj(to, 2),
                 &ks,
             ),
         )
@@ -560,7 +566,7 @@ impl Space {
             digest: self.s.digest_at(state).unwrap(),
         };
         let payload = write::snapshot(&LOG, &by.id, &self.head(), epoch, &at, &[0; 48]);
-        sign(by, "snailfish.snapshot.v1", payload)
+        sign(by, "snailfish.snapshot.v2", payload)
     }
 
     /// An accept by `by` of the snapshot at `snap`, applied to the head.
@@ -568,7 +574,7 @@ impl Space {
         let hash = self.s.snapshot_hash(snap).unwrap();
         let head = self.head();
         let payload = write::accept(&LOG, &by.id, &head, snap, &hash, &head);
-        sign(by, "snailfish.accept.v1", payload)
+        sign(by, "snailfish.accept.v2", payload)
     }
 }
 

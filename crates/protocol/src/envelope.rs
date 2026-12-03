@@ -1,5 +1,6 @@
 //! DSSE v1 envelope JSON (`PROTOCOL.md` section 4).
 
+use crate::composite::{SIG_LEN, SigBytes};
 use crate::encoding::{EncodingError, Hash32, decode_b64_loose, encode_b64};
 use crate::hash::record_hash;
 use crate::strict::{self, StrictError, Value};
@@ -7,12 +8,12 @@ use crate::strict::{self, StrictError, Value};
 /// One signed record or statement, as the envelope carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Envelope {
-    /// The payload type, for example `snailfish.change.v1`.
+    /// The payload type, for example `snailfish.change.v2`.
     pub payload_type: String,
     /// The exact payload bytes. Nothing re-encodes them ([WIR-3]).
     pub payload: Vec<u8>,
-    /// The one Ed25519 signature ([LOG-2]).
-    pub sig: [u8; 64],
+    /// The one composite signature ([LOG-2], [WIR-10]).
+    pub sig: Box<SigBytes>,
 }
 
 /// An envelope that breaks `PROTOCOL.md` section 4.
@@ -48,7 +49,7 @@ impl Envelope {
     /// # Errors
     ///
     /// Refuses a missing field, a field of the wrong type, base64 outside
-    /// both alphabets, a signature that is not 64 bytes, and a `signatures`
+    /// both alphabets, a signature that is not 3,373 bytes, and a `signatures`
     /// list without exactly one entry.
     pub fn parse(text: &[u8]) -> Result<Self, EnvelopeError> {
         let Value::Obj(map) = strict::parse_envelope_json(text)? else {
@@ -79,9 +80,10 @@ impl Envelope {
                 "envelope: `sig` is missing or not a string".into(),
             ));
         };
-        let sig: [u8; 64] = decode_b64_loose(sig_text)?
+        let sig: Box<SigBytes> = decode_b64_loose(sig_text)?
+            .into_boxed_slice()
             .try_into()
-            .map_err(|_| EnvelopeError("envelope: `sig` is not 64 bytes".into()))?;
+            .map_err(|_| EnvelopeError(format!("envelope: `sig` is not {SIG_LEN} bytes")))?;
         Ok(Self {
             payload_type,
             payload,
@@ -106,7 +108,7 @@ impl Envelope {
 /// The writer form of an envelope from borrowed parts. See
 /// [`Envelope::to_json`].
 #[must_use]
-pub fn write_json(payload_type: &str, payload: &[u8], sig: &[u8; 64], keyid: &str) -> String {
+pub fn write_json(payload_type: &str, payload: &[u8], sig: &SigBytes, keyid: &str) -> String {
     // serde_json escapes the two strings that can hold any text.
     let t = serde_json::to_string(payload_type).unwrap_or_default();
     let k = serde_json::to_string(keyid).unwrap_or_default();
@@ -146,9 +148,13 @@ mod tests {
             byte in any::<u8>(),
         ) {
             let e = Envelope {
-                payload_type: "snailfish.change.v1".into(),
+                payload_type: "snailfish.change.v2".into(),
                 payload,
-                sig: [sig, sig].concat().try_into().unwrap(),
+                sig: {
+                    let mut full = Box::new([0u8; SIG_LEN]);
+                    full[..32].copy_from_slice(&sig);
+                    full
+                },
             };
             let mut text = e.to_json("d_00").into_bytes();
             let i = pos.checked_rem(text.len()).unwrap();
@@ -162,8 +168,8 @@ mod tests {
         /// The writer form parses back to the same envelope, so the record
         /// hash survives a round trip through JSON.
         #[test]
-        fn round_trip(t in "[a-z.0-9\"\\\\]{0,24}", payload in proptest::collection::vec(any::<u8>(), 0..64), sig in proptest::collection::vec(any::<u8>(), 64..=64), keyid in ".{0,8}") {
-            let e = Envelope { payload_type: t, payload, sig: sig.try_into().unwrap() };
+        fn round_trip(t in "[a-z.0-9\"\\\\]{0,24}", payload in proptest::collection::vec(any::<u8>(), 0..64), sig in proptest::collection::vec(any::<u8>(), SIG_LEN..=SIG_LEN), keyid in ".{0,8}") {
+            let e = Envelope { payload_type: t, payload, sig: sig.into_boxed_slice().try_into().unwrap() };
             prop_assert_eq!(Envelope::parse(e.to_json(&keyid).as_bytes()), Ok(e));
         }
     }

@@ -1,8 +1,9 @@
-//! Ed25519 signatures over the DSSE PAE (`PROTOCOL.md` 7.1, [WIR-1]).
+//! The Ed25519 component of the composite signature (`PROTOCOL.md` 7.1).
+//!
+//! This module is private to the crate. No format signs or verifies with
+//! Ed25519 alone: [`crate::composite`] is the only caller ([WIR-10]).
 
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
-
-use crate::pae;
 
 /// An Ed25519 public key that passed the canonical-encoding check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +61,7 @@ impl PublicKey {
 
     /// The 32 bytes of the key.
     #[must_use]
-    pub fn to_bytes(&self) -> [u8; 32] {
+    pub fn to_bytes(self) -> [u8; 32] {
         self.0.to_bytes()
     }
 
@@ -74,24 +75,9 @@ impl PublicKey {
             .verify_strict(msg, &Signature::from_bytes(sig))
             .map_err(|_| SigError::BadSignature)
     }
-
-    /// Verify a record signature over `PAE(payload_type, payload)`.
-    ///
-    /// # Errors
-    ///
-    /// [`SigError::BadSignature`].
-    pub fn verify_record(
-        &self,
-        payload_type: &str,
-        payload: &[u8],
-        sig: &[u8; 64],
-    ) -> Result<(), SigError> {
-        self.verify_raw(&pae::encode(payload_type, payload), sig)
-    }
 }
 
-/// An Ed25519 signing key. A clone is a second copy of the secret, for
-/// an exchange that outlives its engine, for example an import.
+/// An Ed25519 signing key.
 #[derive(Clone)]
 pub struct SecretKey(SigningKey);
 
@@ -112,12 +98,6 @@ impl SecretKey {
     #[must_use]
     pub fn sign_raw(&self, msg: &[u8]) -> [u8; 64] {
         self.0.sign(msg).to_bytes()
-    }
-
-    /// Sign `PAE(payload_type, payload)`.
-    #[must_use]
-    pub fn sign_record(&self, payload_type: &str, payload: &[u8]) -> [u8; 64] {
-        self.sign_raw(&pae::encode(payload_type, payload))
     }
 }
 
@@ -162,12 +142,6 @@ mod tests {
                 prop_assert_eq!(pk.verify_raw(&bad_msg, &sig), Err(SigError::BadSignature));
             }
 
-            let rsig = sk.sign_record("snailfish.change.v1", &msg);
-            prop_assert_eq!(pk.verify_record("snailfish.change.v1", &msg, &rsig), Ok(()));
-            prop_assert_eq!(
-                pk.verify_record("snailfish.change.v2", &msg, &rsig),
-                Err(SigError::BadSignature)
-            );
             // Another key must not verify the signature.
             let mut other = seed;
             other[0] ^= 1;
@@ -199,22 +173,44 @@ mod tests {
         }
     }
 
-    /// A signature for one payload type must not verify for another
-    /// ([WIR-1]).
+    /// The 914 C2SP CCTV vectors (`PROTOCOL.md` 7.1, [WIR-1]). A vector
+    /// verifies only if its flags are a subset of `low_order_component_A`
+    /// and `low_order_component_R`. This test is here, not in `tests/`,
+    /// because the module is private: no caller outside the crate verifies
+    /// Ed25519 alone.
     #[test]
-    fn signature_binds_payload_type() {
-        let sk = SecretKey::from_seed(&[7; 32]);
-        let pk = PublicKey::from_bytes(&sk.public()).unwrap();
-        let sig = sk.sign_record("snailfish.change.v1", b"{}");
-        assert_eq!(pk.verify_record("snailfish.change.v1", b"{}", &sig), Ok(()));
-        assert_eq!(
-            pk.verify_record("snailfish.snapshot.v1", b"{}", &sig),
-            Err(SigError::BadSignature)
+    fn cctv_ed25519() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vectors/third_party/cctv-ed25519.json"
         );
-        assert_eq!(
-            pk.verify_record("snailfish.change.v1", b"{ }", &sig),
-            Err(SigError::BadSignature)
-        );
+        let text = std::fs::read(path).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&text).unwrap();
+        let all = v.as_array().unwrap();
+        assert_eq!(all.len(), 914);
+        let mut accepted = 0;
+        for t in all {
+            let flags: Vec<&str> = t["flags"]
+                .as_array()
+                .map(|f| f.iter().map(|x| x.as_str().unwrap()).collect())
+                .unwrap_or_default();
+            let expected = flags
+                .iter()
+                .all(|f| matches!(*f, "low_order_component_A" | "low_order_component_R"));
+            let key: [u8; 32] = hex::decode(t["key"].as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap();
+            let sig: [u8; 64] = hex::decode(t["sig"].as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap();
+            let msg = t["msg"].as_str().unwrap().as_bytes();
+            let ok = PublicKey::from_bytes(&key).is_ok_and(|pk| pk.verify_raw(msg, &sig).is_ok());
+            assert_eq!(ok, expected, "vector {} flags {flags:?}", t["number"]);
+            accepted += usize::from(ok);
+        }
+        assert!(accepted > 0);
     }
 
     /// The identity point has the canonical form 01 00 .. 00 and the

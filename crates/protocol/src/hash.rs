@@ -1,12 +1,13 @@
 //! Record hash, entry hash and log digest (`PROTOCOL.md` section 5).
 
+use crate::composite::SigBytes;
 use crate::encoding::{Hash32, hash_frame, u64be};
 
 /// The record hash: [LOG-3]. It covers the decoded payload type, payload and
 /// signature, so a change of the envelope layout or the `keyid` does not
 /// change it ([WIR-3]).
 #[must_use]
-pub fn record_hash(payload_type: &str, payload: &[u8], sig: &[u8; 64]) -> Hash32 {
+pub fn record_hash(payload_type: &str, payload: &[u8], sig: &SigBytes) -> Hash32 {
     hash_frame(&[
         b"snailfish.record-hash.v1",
         payload_type.as_bytes(),
@@ -62,7 +63,9 @@ mod tests {
             sig in any::<[u8; 32]>(),
             split in 0usize..24,
         ) {
-            let sig = [sig, sig].concat().try_into().unwrap();
+            let mut full = [0u8; crate::composite::SIG_LEN];
+            full[..32].copy_from_slice(&sig);
+            let sig = full;
             let cut = split.min(t.len().wrapping_sub(1));
             let (head, tail) = t.split_at(cut);
             let moved = [tail.as_bytes(), &payload].concat();
@@ -78,10 +81,13 @@ mod tests {
             t in "[a-z.0-9]{0,24}",
             payload in proptest::collection::vec(any::<u8>(), 0..32),
             sig in any::<[u8; 32]>(),
-            byte in 0usize..64,
+            byte in 0usize..crate::composite::SIG_LEN,
             bit in 0u8..8,
         ) {
-            let sig: [u8; 64] = [sig, sig].concat().try_into().unwrap();
+            let mut full = [0u8; crate::composite::SIG_LEN];
+            full[..32].copy_from_slice(&sig);
+            full[crate::composite::SIG_LEN - 32..].copy_from_slice(&sig);
+            let sig = full;
             let base = record_hash(&t, &payload, &sig);
             let mut sig2 = sig;
             sig2[byte] ^= 1 << bit;
@@ -152,9 +158,9 @@ mod tests {
     #[test]
     fn entry_hash_covers_change_id_and_type() {
         let r = [5; 32];
-        let a = entry_hash("snailfish.change.v1", Some(&[1; 16]), &r);
-        assert_ne!(a, entry_hash("snailfish.change.v1", Some(&[2; 16]), &r));
-        assert_ne!(a, entry_hash("snailfish.change.v1", None, &r));
-        assert_ne!(a, entry_hash("snailfish.snapshot.v1", Some(&[1; 16]), &r));
+        let a = entry_hash("snailfish.change.v2", Some(&[1; 16]), &r);
+        assert_ne!(a, entry_hash("snailfish.change.v2", Some(&[2; 16]), &r));
+        assert_ne!(a, entry_hash("snailfish.change.v2", None, &r));
+        assert_ne!(a, entry_hash("snailfish.snapshot.v2", Some(&[1; 16]), &r));
     }
 }

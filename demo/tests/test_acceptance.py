@@ -58,7 +58,8 @@ def test_relay_storage_holds_no_plaintext(relay: Relay, tmp_path: Path) -> None:
     sync_ok(b)
     assert dump(b)["tasks"][task]["title"] == marker
     relay.stop()
-    # The key store items: the signing seed, the X-Wing seed and the app key.
+    # The key store items: the ML-DSA-65 seed, the Ed25519 seed, the X-Wing
+    # seed and the app key, 32 bytes each.
     items = [
         bytes.fromhex(v)
         for d in (a, b)
@@ -67,7 +68,8 @@ def test_relay_storage_holds_no_plaintext(relay: Relay, tmp_path: Path) -> None:
     # Each needle is long enough that random ciphertext does not hold it.
     needles = [marker.encode(), task.encode(), b'"title":"']
     for item in items:
-        for i in range(0, 96, 32):
+        assert len(item) == 128
+        for i in range(0, 128, 32):
             raw = item[i : i + 32]
             needles += [raw, raw.hex().encode(), base64.b64encode(raw)]
     files = [p for p in relay.data.rglob("*") if p.is_file()]

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"strings"
@@ -144,7 +143,7 @@ func (b *logBuilder) keySets(entry int, epochs []int, to ...*party) (string, err
 func (b *logBuilder) add(name, ptype string, signer *party, payload string, changeID []byte) {
 	n := len(b.entries) + 1
 	pl := []byte(payload)
-	sig := ed25519.Sign(signer.signPriv, pae(ptype, pl))
+	sig := signer.sign(pae(ptype, pl))
 	rh := recordHash(ptype, pl, sig)
 	eh := entryHash(ptype, changeID, rh)
 	prev := sha(frame(s("snailfish.log-root.v1"), b.w.logID))
@@ -200,9 +199,9 @@ func buildLog(w *world, seal sealer) (*logBuilder, error) {
 	if err != nil {
 		return nil, err
 	}
-	b.add("genesis", "snailfish.genesis.v1", w.R1, obj(
+	b.add("genesis", "snailfish.genesis.v2", w.R1, obj(
 		"log", log, "author", q(w.R1.idText), "base", b.baseRaw(0),
-		"app", q(appName), "recovery", keysRaw(w.R1), "level", "1",
+		"app", q(appName), "recovery", keysRaw(w.R1), "level", "2",
 		"device", deviceRaw(w.A, "Laptop", 2), "epoch", "1",
 		"commitment", q(b64(commitment(w.logID, 1, w.appKeys[1]))), "keys", ks), nil)
 
@@ -210,9 +209,9 @@ func buildLog(w *world, seal sealer) (*logBuilder, error) {
 	if ks, err = b.keySets(2, []int{1}, w.B); err != nil {
 		return nil, err
 	}
-	b.add("grant-B", "snailfish.grant.v1", w.A, obj(
+	b.add("grant-B", "snailfish.grant.v2", w.A, obj(
 		"log", log, "author", q(w.A.idText), "base", b.baseRaw(1),
-		"device", deviceRaw(w.B, "Phone", 1), "keys", ks), nil)
+		"device", deviceRaw(w.B, "Phone", 2), "keys", ks), nil)
 
 	// 3 change
 	cid := changeIDFor(3)
@@ -220,7 +219,7 @@ func buildLog(w *world, seal sealer) (*logBuilder, error) {
 	if err != nil {
 		return nil, err
 	}
-	b.add("change", "snailfish.change.v1", w.A, obj(
+	b.add("change", "snailfish.change.v2", w.A, obj(
 		"log", log, "author", q(w.A.idText), "base", b.baseRaw(2),
 		"epoch", "1", "change_id", q("c_"+hx(cid)), "ciphertext", q(b64(ct))), cid)
 
@@ -229,26 +228,27 @@ func buildLog(w *world, seal sealer) (*logBuilder, error) {
 	if err != nil {
 		return nil, err
 	}
-	b.add("snapshot", "snailfish.snapshot.v1", w.B, obj(
+	b.add("snapshot", "snailfish.snapshot.v2", w.B, obj(
 		"log", log, "author", q(w.B.idText), "base", b.baseRaw(3),
 		"epoch", "1", "state", b.baseRaw(3), "ciphertext", q(b64(ct))), nil)
 
 	// 5 accept (base is position 3, not 4)
-	b.add("accept", "snailfish.accept.v1", w.A, obj(
+	b.add("accept", "snailfish.accept.v2", w.A, obj(
 		"log", log, "author", q(w.A.idText), "base", b.baseRaw(3),
 		"snapshot", fmt.Sprintf(`{"position":4,"hash":"%s"}`, b64(b.rhs[4])), "applied", b.baseRaw(3)), nil)
 
-	// 6 device, 7 level
-	b.add("device", "snailfish.device.v1", w.B, obj(
-		"log", log, "author", q(w.B.idText), "base", b.baseRaw(5), "level", "2"), nil)
-	b.add("level", "snailfish.level.v1", w.A, obj(
-		"log", log, "author", q(w.A.idText), "base", b.baseRaw(6), "level", "2"), nil)
+	// 6 device, 7 level. Level 3 does not exist yet: these two records are
+	// valid in section 6, but 10.6 step 11 refuses them (DESIGN.md C71).
+	b.add("device", "snailfish.device.v2", w.B, obj(
+		"log", log, "author", q(w.B.idText), "base", b.baseRaw(5), "level", "3"), nil)
+	b.add("level", "snailfish.level.v2", w.A, obj(
+		"log", log, "author", q(w.A.idText), "base", b.baseRaw(6), "level", "3"), nil)
 
 	// 8 grant C
 	if ks, err = b.keySets(8, []int{1}, w.C); err != nil {
 		return nil, err
 	}
-	b.add("grant-C", "snailfish.grant.v1", w.A, obj(
+	b.add("grant-C", "snailfish.grant.v2", w.A, obj(
 		"log", log, "author", q(w.A.idText), "base", b.baseRaw(7),
 		"device", deviceRaw(w.C, "Tablet", 2), "keys", ks), nil)
 
@@ -257,7 +257,7 @@ func buildLog(w *world, seal sealer) (*logBuilder, error) {
 		return nil, err
 	}
 	stay := sortParties([]*party{w.A, w.B})
-	b.add("epoch", "snailfish.epoch.v1", w.A, obj(
+	b.add("epoch", "snailfish.epoch.v2", w.A, obj(
 		"log", log, "author", q(w.A.idText), "base", b.baseRaw(8),
 		"epoch", "2", "removed", list(q(w.C.idText)),
 		"stay", list(q(stay[0].idText), q(stay[1].idText)),
@@ -269,7 +269,7 @@ func buildLog(w *world, seal sealer) (*logBuilder, error) {
 	if err != nil {
 		return nil, err
 	}
-	b.add("change-epoch-2", "snailfish.change.v1", w.B, obj(
+	b.add("change-epoch-2", "snailfish.change.v2", w.B, obj(
 		"log", log, "author", q(w.B.idText), "base", b.baseRaw(9),
 		"epoch", "2", "change_id", q("c_"+hx(cid)), "ciphertext", q(b64(ct))), cid)
 
@@ -277,8 +277,8 @@ func buildLog(w *world, seal sealer) (*logBuilder, error) {
 	if ks, err = b.keySets(11, []int{1, 2}, w.R2); err != nil {
 		return nil, err
 	}
-	proof := ed25519.Sign(w.R2.signPriv, frame(s("snailfish.recovery-proof.v1"), w.logID, w.R2.signPk, w.R2.sealPk))
-	b.add("recovery", "snailfish.recovery.v1", w.R1, obj(
+	proof := w.R2.sign(frame(s("snailfish.recovery-proof.v1"), w.logID, w.R2.signPk, w.R2.sealPk))
+	b.add("recovery", "snailfish.recovery.v2", w.R1, obj(
 		"log", log, "author", q(w.R1.idText), "base", b.baseRaw(10),
 		"recovery", keysRaw(w.R2), "proof", q(b64(proof)), "keys", ks), nil)
 	return b, nil
@@ -299,7 +299,7 @@ func framesJ() []frameJ {
 		{s("snailfish.entry-hash.v1")},
 		{s("snailfish.test.v1"), u64(1), u64(1<<53 - 1), {0x00, 0xff}},
 		{{}, {}, {}},
-		{s("snailfish.entry-hash.v1"), s("snailfish.change.v1"), bytes.Repeat([]byte{0xab}, 16), bytes.Repeat([]byte{0xcd}, 32)},
+		{s("snailfish.entry-hash.v1"), s("snailfish.change.v2"), bytes.Repeat([]byte{0xab}, 16), bytes.Repeat([]byte{0xcd}, 32)},
 	}
 	var out []frameJ
 	for _, p := range sets {
@@ -334,12 +334,12 @@ func buildProtocol(w *world, seal sealer) (*protocolJ, *logBuilder, error) {
 	lg := q(w.logIDText)
 	stmt := func(name, ptype string, signer *party, payload string) statementJ {
 		pl := []byte(payload)
-		sig := ed25519.Sign(signer.signPriv, pae(ptype, pl))
+		sig := signer.sign(pae(ptype, pl))
 		return statementJ{name, ptype, payload, envelopeJSON(ptype, pl, sig, signer.idText), signer.name, hx(sig), hx(recordHash(ptype, pl, sig))}
 	}
 	p.Statements = []statementJ{
-		stmt("checkpoint", "snailfish.checkpoint.v1", w.A, obj("log", lg, "author", q(w.A.idText), "position", "11", "digest", q(b64(b.digests[11])))),
-		stmt("delete", "snailfish.delete.v1", w.R2, obj("log", lg, "author", q(w.R2.idText), "head", b.baseRaw(11), "expires", "1893456000")),
+		stmt("checkpoint", "snailfish.checkpoint.v2", w.A, obj("log", lg, "author", q(w.A.idText), "position", "11", "digest", q(b64(b.digests[11])))),
+		stmt("delete", "snailfish.delete.v2", w.R2, obj("log", lg, "author", q(w.R2.idText), "head", b.baseRaw(11), "expires", "1893456000")),
 	}
 	p.KeySets, p.Ciphertexts = b.ks, b.cts
 
@@ -387,7 +387,7 @@ func buildProtocol(w *world, seal sealer) (*protocolJ, *logBuilder, error) {
 		{"two-signatures", mk(std(pl), fmt.Sprintf(`[{"keyid":"%s","sig":"%s"},{"keyid":"%s","sig":"%s"}]`, kid, std(sig), w.B.idText, std(sig))), false, ""},
 		{"empty-signatures", mk(std(pl), "[]"), false, ""},
 		{"duplicate-key-payload", fmt.Sprintf(`{"payloadType":%q,"payload":"%s","payload":"%s","signatures":%s}`, ptype, std(pl), std(pl), one(kid, std(sig))), false, ""},
-		{"sig-63-bytes", mk(std(pl), one(kid, std(sig[:63]))), false, ""},
+		{"sig-3372-bytes", mk(std(pl), one(kid, std(sig[:compositeSigLn-1]))), false, ""},
 		{"sig-not-base64", mk(std(pl), one(kid, "!!not base64!!")), false, ""},
 		{"missing-payload-type", fmt.Sprintf(`{"payload":"%s","signatures":%s}`, std(pl), one(kid, std(sig))), false, ""},
 	}

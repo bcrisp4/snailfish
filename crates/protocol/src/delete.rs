@@ -2,13 +2,13 @@
 //! not need the relay storage: the statement form, its signature and its
 //! expiry. The relay checks `head` against its log.
 
+use crate::composite::{PkBytes, PublicKey};
 use crate::encoding::Hash32;
 use crate::envelope::Envelope;
 use crate::records::{Author, Position, Statement, parse_statement};
-use crate::sig::PublicKey;
 
 /// The payload type of a deletion statement.
-pub const DELETE_TYPE: &str = "snailfish.delete.v1";
+pub const DELETE_TYPE: &str = "snailfish.delete.v2";
 
 /// The most seconds between the relay time and `expires` (10.12 step 7).
 pub const MAX_WINDOW: u64 = 600;
@@ -33,7 +33,7 @@ pub fn expiry_ok(expires: u64, now: u64) -> bool {
         .is_some_and(|d| d > 0 && d <= MAX_WINDOW)
 }
 
-/// 10.12 step 4: `env` is a `snailfish.delete.v1` statement for `log_id`
+/// 10.12 step 4: `env` is a `snailfish.delete.v2` statement for `log_id`
 /// whose author is `signer` and whose signature verifies with `key`.
 ///
 /// # Errors
@@ -43,10 +43,10 @@ pub fn check_statement(
     env: &Envelope,
     log_id: &[u8; 16],
     signer: &Author,
-    key: &[u8; 32],
+    key: &PkBytes,
 ) -> Result<Delete, String> {
     if env.payload_type != DELETE_TYPE {
-        return Err("the statement is not a snailfish.delete.v1 statement".into());
+        return Err("the statement is not a snailfish.delete.v2 statement".into());
     }
     let Statement::Delete {
         log,
@@ -55,7 +55,7 @@ pub fn check_statement(
         expires,
     } = parse_statement(&env.payload_type, &env.payload).map_err(|e| e.to_string())?
     else {
-        return Err("the statement is not a snailfish.delete.v1 statement".into());
+        return Err("the statement is not a snailfish.delete.v2 statement".into());
     };
     if &log != log_id {
         return Err("log: the statement names another log".into());
@@ -64,7 +64,7 @@ pub fn check_statement(
         return Err("author: the statement author is not the request signer".into());
     }
     PublicKey::from_bytes(key)
-        .and_then(|k| k.verify_record(&env.payload_type, &env.payload, &env.sig))
+        .and_then(|k| k.verify_record(&env.payload_type, &env.payload, &env.sig[..]))
         .map_err(|e| e.to_string())?;
     Ok(Delete {
         author,
@@ -83,17 +83,17 @@ pub fn head_ok(head: &Position, relay_head: u64, digest_at: Option<Hash32>) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sig::SecretKey;
+    use crate::composite::SecretKey;
     use crate::write;
     use proptest::prelude::*;
 
     fn signed(seed: [u8; 32], payload: &[u8]) -> Envelope {
-        let k = SecretKey::from_seed(&seed);
-        let sig = k.sign_record(DELETE_TYPE, payload);
+        let k = SecretKey::from_seeds(&seed, &seed);
+        let sig = k.sign_record(DELETE_TYPE, payload).unwrap();
         Envelope::parse(write_env(payload, &sig).as_bytes()).unwrap()
     }
 
-    fn write_env(payload: &[u8], sig: &[u8; 64]) -> String {
+    fn write_env(payload: &[u8], sig: &crate::composite::SigBytes) -> String {
         crate::envelope::write_json(DELETE_TYPE, payload, sig, "x")
     }
 
@@ -112,7 +112,7 @@ mod tests {
         #[test]
         fn statement_binds_log_author_and_key(seed: [u8; 32], other: [u8; 32], log: [u8; 16], pos in 0u64..1000) {
             prop_assume!(seed != other);
-            let k = SecretKey::from_seed(&seed);
+            let k = SecretKey::from_seeds(&seed, &seed);
             let id = crate::keys::device_id(&k.public(), &[0; crate::keys::SEAL_PK_LEN]);
             let author = Author::Device(id);
             let head = Position { position: pos, digest: [7; 32] };
@@ -123,7 +123,7 @@ mod tests {
             log2[0] ^= 1;
             prop_assert!(check_statement(&env, &log2, &author, &key).is_err());
             prop_assert!(check_statement(&env, &log, &Author::Recovery(id), &key).is_err());
-            let wrong = SecretKey::from_seed(&other).public();
+            let wrong = SecretKey::from_seeds(&other, &other).public();
             prop_assert!(check_statement(&env, &log, &author, &wrong).is_err());
         }
     }

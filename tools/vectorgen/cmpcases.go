@@ -144,14 +144,14 @@ func (cb *cmpBuilder) snapshot(au *party, baseN, state, epoch int, plain string)
 	nonce := sha(frame(s("snailfish.test-seed.v1"), s("cmp"), s(fmt.Sprintf("snap-%d-%d-%s", baseN, state, plain))))[:24]
 	ct, err := aeadSeal(cb.w.appKeys[epoch], nonce, snapshotAAD(cb.w, epoch, au, state, cb.sp.digestAt(state)), []byte(plain))
 	cb.fail(err)
-	env, _, _ := signEnv(au, "snailfish.snapshot.v1", obj(
+	env, _, _ := signEnv(au, "snailfish.snapshot.v2", obj(
 		"log", q(cb.w.logIDText), "author", q(au.idText), "base", cb.base(baseN),
 		"epoch", fmt.Sprint(epoch), "state", cb.base(state), "ciphertext", q(b64(append(nonce, ct...)))))
 	return env
 }
 
 func (cb *cmpBuilder) accept(au *party, baseN, snap int, hash []byte, applied int) string {
-	env, _, _ := signEnv(au, "snailfish.accept.v1", obj(
+	env, _, _ := signEnv(au, "snailfish.accept.v2", obj(
 		"log", q(cb.w.logIDText), "author", q(au.idText), "base", cb.base(baseN),
 		"snapshot", obj("position", fmt.Sprint(snap), "hash", q(b64(hash))), "applied", cb.base(applied)))
 	return env
@@ -217,7 +217,7 @@ func buildCompaction(h *httpJ, b *logBuilder, w *world, base *space, envs []stri
 		cb := newCB(0)
 		s1 := cb.appendStep(A, cb.snapshot(A, 4, 4, 1, state))
 		s2 := cb.appendStep(A, cb.accept(A, 5, 5, cb.rh(5), 4))
-		s3 := cb.appendStep(B, cb.accept(B, 6, 5, cb.rh(5), 4), cb.m.grant(B, C, 1, cb.base(6), []int{1}))
+		s3 := cb.appendStep(B, cb.accept(B, 6, 5, cb.rh(5), 4), cb.m.grant(B, C, 2, cb.base(6), []int{1}))
 		add("grant-after-accept", 0, cb, s1, s2, s3)
 	}
 	// 10.6 step 13 for snapshots and accept records ([CMP-3], decision D7).
@@ -250,21 +250,24 @@ func buildCompaction(h *httpJ, b *logBuilder, w *world, base *space, envs []stri
 		s2 := cb.appendStep(A, cb.accept(A, 5, 5, cb.rh(5), 4))
 		ep, _ := cb.m.epoch(A, cb.base(6), 2, []*party{B}, []*party{A}, w.R1)
 		s3 := cb.appendStep(A, ep)
-		s4 := cb.appendStep(A, cb.m.grant(A, C, 1, cb.base(7), []int{2}))
+		s4 := cb.appendStep(A, cb.m.grant(A, C, 2, cb.base(7), []int{2}))
 		s5 := cb.appendStep(A, cb.snapshot(A, 7, 4, 2, state))
 		s6 := cb.appendStep(A, cb.accept(A, 8, 8, cb.rh(8), 4))
-		s7 := cb.appendStep(A, cb.m.grant(A, C, 1, cb.base(9), []int{2}))
+		s7 := cb.appendStep(A, cb.m.grant(A, C, 2, cb.base(9), []int{2}))
 		add("removal-ends-block", 0, cb, s1, s2, s3, s4, s5, s6, s7)
 	}
 	// [CMP-18] [CMP-19] specs/compaction/test.qnt::quotaTest: at a full quota
 	// the reserve takes the snapshot and the accept records. After the stubs,
 	// a queued change is stored.
 	{
-		quota := int64(3100)
+		c31 := change(A, 31, posRaw(4, base.digestAt(4)), 1, w.logIDText, `{"op":"add","task":10}`)
+		c32 := change(A, 32, posRaw(4, base.digestAt(4)), 1, w.logIDText, `{"op":"add","task":11}`)
+		// The quota holds c31 and c32 with 180 bytes to spare, less than
+		// one more change. After the stubs, the snapshot, both accept
+		// records and c33 fit in it.
+		quota := base.used + int64(len(c31)+len(c32)) + 180
 		cb := newCB(quota)
-		s1 := cb.appendStep(A,
-			change(A, 31, cb.base(4), 1, w.logIDText, `{"op":"add","task":10}`),
-			change(A, 32, cb.base(4), 1, w.logIDText, `{"op":"add","task":11}`))
+		s1 := cb.appendStep(A, c31, c32)
 		c33 := change(A, 33, cb.base(6), 1, w.logIDText, `{"op":"add","task":12}`)
 		s2 := cb.appendStep(A, c33)
 		s3 := cb.appendStep(A, cb.snapshot(A, 6, 6, 1, state))
@@ -347,8 +350,8 @@ func buildCompaction(h *httpJ, b *logBuilder, w *world, base *space, envs []stri
 		ep3, _ := cb.m.epoch(A, cb.base(9), 3, nil, []*party{A}, w.R1)
 		s6 := cb.appendStep(A, ep3)
 		s7 := cb.appendStep(A,
-			cb.m.grant(A, C, 1, cb.base(10), []int{1, 3}),
-			cb.m.grant(A, C, 1, cb.base(10), []int{1, 2, 3}))
+			cb.m.grant(A, C, 2, cb.base(10), []int{1, 3}),
+			cb.m.grant(A, C, 2, cb.base(10), []int{1, 2, 3}))
 		add("grant-needs-uncovered-epoch", 0, cb, s1, s2, s3, s4, s5, s6, s7)
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -373,7 +376,7 @@ func (cb *cmpBuilder) wrongStateDigest(au *party, baseN, state int, plain string
 	d := cb.sp.digestAt(state + 1)
 	ct, err := aeadSeal(cb.w.appKeys[1], nonce, snapshotAAD(cb.w, 1, au, state, d), []byte(plain))
 	cb.fail(err)
-	env, _, _ := signEnv(au, "snailfish.snapshot.v1", obj(
+	env, _, _ := signEnv(au, "snailfish.snapshot.v2", obj(
 		"log", q(cb.w.logIDText), "author", q(au.idText), "base", cb.base(baseN),
 		"epoch", "1", "state", posRaw(state, d), "ciphertext", q(b64(append(nonce, ct...)))))
 	return env

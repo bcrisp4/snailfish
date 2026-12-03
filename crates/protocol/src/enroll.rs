@@ -4,11 +4,11 @@
 //! `specs/enrollment/` checks the transcript in a symbolic model. The
 //! functions here do no I/O and keep no state.
 
+use crate::composite::{PkBytes, PublicKey};
 use crate::encoding::{Hash32, hash_frame};
 use crate::envelope::Envelope;
 use crate::records::{Device, Position, Statement, parse_statement};
 use crate::recovery::{RecoveryKeyError, symbols_display, symbols_read};
-use crate::sig::PublicKey;
 
 /// The first part of a QR payload (`PROTOCOL.md` 11.1).
 pub const PAYLOAD_VERSION: &str = "snailfish-enroll-v1";
@@ -198,7 +198,7 @@ pub struct Transcript {
 /// field differs from the transcript.
 pub fn check_confirm(envelope: &Envelope, t: &Transcript) -> Result<(), ConfirmError> {
     let err = |m: &str| ConfirmError(m.to_owned());
-    if envelope.payload_type != "snailfish.confirm.v1" {
+    if envelope.payload_type != "snailfish.confirm.v2" {
         return Err(err("another payload type"));
     }
     let Statement::Confirm {
@@ -217,8 +217,8 @@ pub fn check_confirm(envelope: &Envelope, t: &Transcript) -> Result<(), ConfirmE
     if device != t.new_device {
         return Err(err("the device differs from new.hello"));
     }
-    PublicKey::from_bytes(&device.keys.sign)
-        .and_then(|k| k.verify_record(&envelope.payload_type, &envelope.payload, &envelope.sig))
+    PublicKey::from_bytes(&device.keys.sign[..])
+        .and_then(|k| k.verify_record(&envelope.payload_type, &envelope.payload, &envelope.sig[..]))
         .map_err(|e| ConfirmError(e.to_string()))?;
     if session != t.session {
         return Err(err("another session"));
@@ -243,9 +243,9 @@ pub fn check_confirm(envelope: &Envelope, t: &Transcript) -> Result<(), ConfirmE
 pub fn check_checkpoint(
     envelope: &Envelope,
     t_id: &Hash32,
-    t_sign: &[u8; 32],
+    t_sign: &PkBytes,
 ) -> Result<([u8; 16], Position), ConfirmError> {
-    if envelope.payload_type != "snailfish.checkpoint.v1" {
+    if envelope.payload_type != "snailfish.checkpoint.v2" {
         return Err(ConfirmError("another payload type".into()));
     }
     let Statement::Checkpoint { log, author, at } =
@@ -260,7 +260,7 @@ pub fn check_checkpoint(
         ));
     }
     PublicKey::from_bytes(t_sign)
-        .and_then(|k| k.verify_record(&envelope.payload_type, &envelope.payload, &envelope.sig))
+        .and_then(|k| k.verify_record(&envelope.payload_type, &envelope.payload, &envelope.sig[..]))
         .map_err(|e| ConfirmError(e.to_string()))?;
     Ok((log, at))
 }
@@ -426,28 +426,28 @@ mod tests {
     /// valid signature and the checkpoint payload type.
     #[test]
     fn checkpoint_check_refuses_other_signers_and_types() {
-        use crate::sig::SecretKey;
-        let t = SecretKey::from_seed(&[1; 32]);
+        use crate::composite::SecretKey;
+        let t = SecretKey::from_seeds(&[1; 32], &[1; 32]);
         let t_id = [2; 32];
         let at = Position {
             position: 4,
             digest: [3; 32],
         };
         let p = crate::write::checkpoint(&[5; 16], &t_id, &at);
-        let ty = "snailfish.checkpoint.v1";
+        let ty = "snailfish.checkpoint.v2";
         let env = |key: &SecretKey, ty: &str| Envelope {
             payload_type: ty.into(),
             payload: p.clone(),
-            sig: key.sign_record(ty, &p),
+            sig: Box::new(key.sign_record(ty, &p).unwrap()),
         };
         assert_eq!(
             check_checkpoint(&env(&t, ty), &t_id, &t.public()),
             Ok(([5; 16], at))
         );
-        let other = SecretKey::from_seed(&[9; 32]);
+        let other = SecretKey::from_seeds(&[9; 32], &[9; 32]);
         assert!(check_checkpoint(&env(&other, ty), &t_id, &t.public()).is_err());
         assert!(check_checkpoint(&env(&t, ty), &[7; 32], &t.public()).is_err());
-        assert!(check_checkpoint(&env(&t, "snailfish.delete.v1"), &t_id, &t.public()).is_err());
+        assert!(check_checkpoint(&env(&t, "snailfish.delete.v2"), &t_id, &t.public()).is_err());
     }
 
     proptest! {

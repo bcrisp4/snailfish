@@ -3,6 +3,7 @@
 use hkdf::Hkdf;
 use sha2::Sha256;
 
+use crate::composite::{PkBytes, SK_LEN};
 use crate::encoding::hash_frame;
 
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -137,19 +138,22 @@ pub(crate) fn symbols_read(text: &str) -> Result<[u8; 20], RecoveryKeyError> {
 /// The message that the new recovery signing key signs as the possession
 /// proof of a recovery record (`PROTOCOL.md` 6.2).
 #[must_use]
-pub fn proof_message(log_id: &[u8; 16], sign_pk: &[u8; 32], seal_pk: &[u8]) -> Vec<u8> {
+pub fn proof_message(log_id: &[u8; 16], sign_pk: &PkBytes, seal_pk: &[u8]) -> Vec<u8> {
     crate::encoding::frame(&[b"snailfish.recovery-proof.v1", log_id, sign_pk, seal_pk])
 }
 
-/// The Ed25519 seed and the X-Wing seed of a recovery secret.
+/// The composite signing key `sign_sk` (`mldsa_seed || ed_seed`) and the
+/// X-Wing seed of a recovery secret (`PROTOCOL.md` section 9).
 #[must_use]
-pub fn derive(secret: &[u8; 16]) -> ([u8; 32], [u8; 32]) {
-    let hk = Hkdf::<Sha256>::new(Some(b"snailfish.recovery.v1"), secret);
-    let mut sign = [0u8; 32];
+pub fn derive(secret: &[u8; 16]) -> ([u8; SK_LEN], [u8; 32]) {
+    let hk = Hkdf::<Sha256>::new(Some(b"snailfish.recovery.v2"), secret);
+    let mut sign = [0u8; SK_LEN];
     let mut seal = [0u8; 32];
+    let (mldsa, ed) = sign.split_at_mut(32);
     // Expand fails only for an output longer than 255 * 32 bytes.
-    let _ = hk.expand(b"snailfish.recovery.sign.v1", &mut sign);
-    let _ = hk.expand(b"snailfish.recovery.seal.v1", &mut seal);
+    let _ = hk.expand(b"snailfish.recovery.sign-mldsa65.v2", mldsa);
+    let _ = hk.expand(b"snailfish.recovery.sign-ed25519.v2", ed);
+    let _ = hk.expand(b"snailfish.recovery.seal.v2", &mut seal);
     (sign, seal)
 }
 
@@ -175,10 +179,13 @@ mod tests {
         fn derive_separates_secrets_and_purposes(a in any::<[u8; 16]>(), b in any::<[u8; 16]>()) {
             let (sa, ea) = derive(&a);
             let (sb, eb) = derive(&b);
-            prop_assert_ne!(sa, ea);
+            prop_assert_ne!(&sa[..32], &sa[32..]);
+            prop_assert_ne!(&sa[..32], &ea[..]);
+            prop_assert_ne!(&sa[32..], &ea[..]);
             prop_assert_eq!(a == b, sa == sb);
             prop_assert_eq!(a == b, ea == eb);
-            prop_assert_ne!(sa, [0u8; 32]);
+            prop_assert_ne!(&sa[..32], &[0u8; 32][..]);
+            prop_assert_ne!(&sa[32..], &[0u8; 32][..]);
             prop_assert_ne!(ea, [0u8; 32]);
             prop_assert_eq!(derive(&a), (sa, ea));
         }

@@ -49,7 +49,7 @@ impl Relay {
         let r = setup::parse_token_request(&req.body).map_err(|e| api(400, "bad_request", e.0))?;
         // Step 3: 8.6 steps 5 to 7 with the keys of the body only.
         let id = keys::device_id(&r.device.sign, &r.device.seal);
-        let v = self.verify(req, now, super::only_device(id, r.device.sign))?;
+        let v = self.verify(req, now, super::only_device(id, r.device.sign.clone()))?;
         let mut d = self.directory()?;
         let tx = d.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(

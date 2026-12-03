@@ -56,11 +56,11 @@ func TestSignPAEVerifies(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := []byte(`{"a":1}`)
-	sig := ed25519.Sign(p.signPriv, pae("snailfish.change.v1", body))
-	if !ed25519.Verify(p.signPk, pae("snailfish.change.v1", body), sig) {
+	sig := p.sign(pae("snailfish.change.v2", body))
+	if !verifySig(p.signPk, pae("snailfish.change.v2", body), sig) {
 		t.Fatal("signature does not verify")
 	}
-	if ed25519.Verify(p.signPk, pae("snailfish.change.v2", body), sig) {
+	if verifySig(p.signPk, pae("snailfish.snapshot.v2", body), sig) {
 		t.Fatal("signature verifies under another payload type")
 	}
 }

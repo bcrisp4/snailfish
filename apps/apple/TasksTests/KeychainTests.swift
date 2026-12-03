@@ -34,9 +34,9 @@ final class KeychainTests: XCTestCase {
     func testItemRoundTripsWithThisDeviceOnly() throws {
         try XCTSkipUnless(hasKeychainEntitlement(), "covered by testUnsignedMacFailsClosed on this build")
         XCTAssertNil(try store.load(account: account))
-        try store.store(account: account, secret: Data(repeating: 1, count: 96))
-        try store.store(account: account, secret: Data(repeating: 2, count: 96))
-        XCTAssertEqual(try store.load(account: account), Data(repeating: 2, count: 96))
+        try store.store(account: account, secret: Data(repeating: 1, count: 128))
+        try store.store(account: account, secret: Data(repeating: 2, count: 128))
+        XCTAssertEqual(try store.load(account: account), Data(repeating: 2, count: 128))
 
         let q: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword, kSecAttrService: store.service, kSecAttrAccount: account,
@@ -54,7 +54,7 @@ final class KeychainTests: XCTestCase {
     func testUnsignedMacFailsClosed() throws {
         #if os(macOS)
             try XCTSkipIf(hasKeychainEntitlement(), "covered by testItemRoundTripsWithThisDeviceOnly on this build")
-            XCTAssertThrowsError(try store.store(account: account, secret: Data(repeating: 1, count: 96))) {
+            XCTAssertThrowsError(try store.store(account: account, secret: Data(repeating: 1, count: 128))) {
                 guard case KeyStoreError.Failed(let m) = $0 else { return XCTFail("\($0)") }
                 XCTAssertTrue(m.contains("errSecMissingEntitlement"), m)
             }

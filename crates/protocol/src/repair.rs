@@ -131,15 +131,15 @@ pub fn check_chain(view: &impl SpaceView, positions: &[u64], items: &[Item<'_>])
 pub fn stub_entry(view: &impl SpaceView, position: u64, s: &Stub) -> Result<StubEntry, ChainError> {
     let bad = |why: &str| ChainError::Invalid(Refusal::InvalidRecord(why.into()));
     let change_id = match (s.payload_type.as_str(), &s.change_id) {
-        ("snailfish.change.v1", Some(text)) => {
+        ("snailfish.change.v2", Some(text)) => {
             let cid = decode_id::<16>(text, "c_").map_err(|_| bad("stub: bad change_id"))?;
             if view.change(&cid).is_some() {
                 return Err(ChainError::Invalid(Refusal::DuplicateChange));
             }
             Some(cid)
         }
-        ("snailfish.snapshot.v1", None) => None,
-        ("snailfish.change.v1" | "snailfish.snapshot.v1", _) => {
+        ("snailfish.snapshot.v2", None) => None,
+        ("snailfish.change.v2" | "snailfish.snapshot.v2", _) => {
             return Err(bad("stub: change_id only on a change stub"));
         }
         _ => return Err(ChainError::Stub),

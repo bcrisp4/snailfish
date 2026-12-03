@@ -466,30 +466,30 @@ pub fn cancel_body() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composite::SecretKey;
     use crate::keys::{device_id, seal_public};
-    use crate::sig::SecretKey;
     use proptest::prelude::*;
 
     fn device(seed: u8) -> Device {
-        let sign = SecretKey::from_seed(&[seed; 32]).public();
+        let sign = Box::new(SecretKey::from_seeds(&[seed; 32], &[seed; 32]).public());
         let seal = Box::new(seal_public(&[seed; 32]));
         Device {
             id: device_id(&sign, &seal),
             keys: Keys { sign, seal },
             name: "Phone".into(),
-            level: 1,
+            level: 2,
         }
     }
 
     const TENANT: &str = "t_00112233445566778899aabbccddeeff";
 
     fn envelope() -> String {
-        let k = SecretKey::from_seed(&[9; 32]);
+        let k = SecretKey::from_seeds(&[9; 32], &[9; 32]);
         let p = br#"{"x":1}"#;
         crate::envelope::write_json(
-            "snailfish.checkpoint.v1",
+            "snailfish.checkpoint.v2",
             p,
-            &k.sign_record("snailfish.checkpoint.v1", p),
+            &k.sign_record("snailfish.checkpoint.v2", p).unwrap(),
             "d_x",
         )
     }

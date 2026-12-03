@@ -160,7 +160,7 @@ fn record_by_another_device_is_not_author() {
 
 #[test]
 fn append_body_limits_are_bad_request() {
-    let fx = Fx::new();
+    let mut fx = Fx::new();
     fx.setup_space(fx.tenant());
     let path = format!("{}/append", fx.space_path(fx.tenant(), fx.log()));
     for body in [&b"{\"envelopes\":[]}"[..], b"not json", b"[]"] {
@@ -168,7 +168,11 @@ fn append_body_limits_are_bad_request() {
         assert_eq!((r.status, error_code(&r).as_str()), (400, "bad_request"));
     }
     let env = fx.change("A", 4, [0x51; 16], 60, 1);
-    let many = vec![env; 9];
+    let mut limits = common::limits_of(&fx.h);
+    let many = vec![env; usize::try_from(limits.max_append_envelopes).unwrap() + 1];
+    // The body must break only the envelope count, not the byte limit.
+    limits.max_request_bytes = 1 << 20;
+    fx.restart(limits);
     let r = fx
         .relay
         .handle(&fx.signed("POST", &path, "", &wire::append_body(&many), "A"));
@@ -229,7 +233,7 @@ fn put_is_idempotent_and_refuses_other_genesis() {
     // A genesis with other bytes and a valid recovery signature.
     let p = common::load("protocol.json");
     let r1 = p["recovery"][0]["sign_seed"].as_str().unwrap();
-    let rk = snailfish_protocol::sig::SecretKey::from_seed(
+    let rk = snailfish_protocol::composite::SecretKey::from_bytes(
         &hex::decode(r1).unwrap().try_into().unwrap(),
     );
     let g = snailfish_protocol::envelope::Envelope::parse(s(&fx.h["space"]["genesis"]).as_bytes())
@@ -237,7 +241,7 @@ fn put_is_idempotent_and_refuses_other_genesis() {
     let mut payload = g.payload.clone();
     payload.push(b' ');
     let other = snailfish_protocol::envelope::Envelope {
-        sig: rk.sign_record(&g.payload_type, &payload),
+        sig: Box::new(rk.sign_record(&g.payload_type, &payload).unwrap()),
         payload,
         payload_type: g.payload_type,
     }
@@ -620,7 +624,7 @@ fn fetch_succeeds_during_a_write_transaction_of_the_same_space() {
     let lock = raw_write_lock(&fx.space_file(fx.tenant()));
     lock.execute(
         "INSERT INTO entries (position, payload_type, change_id, record_hash, digest, envelope)
-         VALUES (5, 'snailfish.change.v1', NULL, x'00', x'00', '{}')",
+         VALUES (5, 'snailfish.change.v2', NULL, x'00', x'00', '{}')",
         [],
     )
     .unwrap();

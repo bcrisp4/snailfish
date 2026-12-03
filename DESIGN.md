@@ -233,7 +233,7 @@ Merge contract. The engine delivers changes in log order, but the app must not d
 Each space has one log. The log holds every signed record of the space: security records and changes. The first device chooses a log ID of 128 random bits for the genesis record. The genesis record also holds the app ID, for example `com.example.tasks`. No signed record holds an ID that the relay assigns, so a log can move to another tenant or another relay.
 
 - Positions are dense integers from 1. Position 1 holds the genesis record. [LOG-1]
-- Each envelope holds exactly one signature. The signed payload names the author key, and a verifier ignores the envelope `keyid`. A record that needs proof from a second key holds that proof inside its payload (see `snailfish.recovery.v1`). [LOG-2]
+- Each envelope holds exactly one signature. The signed payload names the author key, and a verifier ignores the envelope `keyid`. A record that needs proof from a second key holds that proof inside its payload (see `snailfish.recovery.v2`). [LOG-2]
 - The record hash is the SHA-256 hash of a length-prefixed encoding of the payload type, the payload bytes and the signature bytes. It does not depend on the JSON layout of the envelope or on the `keyid`. [LOG-3]
 - The entry hash is the SHA-256 hash of the payload type, the `change_id` (empty for a record that is not a change) and the record hash. [LOG-4]
 - The log digest at position n is the SHA-256 hash of a fixed label, the digest at n-1, n and the entry hash. The digest at position 0 comes from the log ID. [LOG-5]
@@ -244,21 +244,21 @@ Each space has one log. The log holds every signed record of the space: security
 - If the relay log ends before a position that a device verified, the device repairs the log in a repair session. It uploads its copies of the lost records and stubs in position order, in chunks under the request size limit. The finish request names the verified tip of the device. [LOG-10]
 - A space has at most one repair session at a time. The relay keeps the chunks in a staging table in the space file, outside the space quota, and checks the chain of each chunk. At the finish, it moves the staged entries into the log in one transaction, if they end at the named tip and the usable snapshot of the staged range covers every staged stub. A session expires after 24 hours without a chunk, and the device can start it again. [LOG-11]
 - A repair request needs the signature of a device that is active in the log or in the staged entries. A device whose grant is only in the lost range can therefore repair the log. That device cannot fetch, so it does not know the relay head. It starts the repair at the position before its own grant. If the relay head is another position, the engine reports `paused: repair needs another device`, and a device that is active in the relay log must repair it. [LOG-12]
-- A trusted device or the recovery key must sign a space deletion: a `snailfish.delete.v1` statement with the log ID, the log head and an expiry time. A browser session alone cannot delete a space. The setup surface accepts a deletion that the recovery key signs with a setup token and no device signature. When the relay deletes a space, it keeps a deletion marker for the log ID, and it refuses a new space with that log ID. A device that sees the marker stops with `stopped: deleted` and does not upload the log again. An import of the log through the setup surface removes the marker. [LOG-13]
+- A trusted device or the recovery key must sign a space deletion: a `snailfish.delete.v2` statement with the log ID, the log head and an expiry time. A browser session alone cannot delete a space. The setup surface accepts a deletion that the recovery key signs with a setup token and no device signature. When the relay deletes a space, it keeps a deletion marker for the log ID, and it refuses a new space with that log ID. A device that sees the marker stops with `stopped: deleted` and does not upload the log again. An import of the log through the setup surface removes the marker. [LOG-13]
 - `snailfish-relay restore` puts each restored space on hold. During the hold, the relay accepts fetches, status reports, repair sessions and security records, and refuses changes, snapshots and accept records. A removal therefore works during a hold. A device reports its verified tip in each status report. A device with a new engine state file also reports that fact, until a fetch reaches the relay head with no hold. A fetch during the hold does not end the report, and the relay keeps the mark until the hold ends. [LOG-14]
 - The hold ends only when the user releases it on the user page, or the relay operator releases it with `snailfish-relay release-hold`. The relay cannot end the hold by itself, because a restored backup cannot list the devices that joined after the backup. The user page shows each device that reported since the restore, with its verified tip, and each repair session. It marks a device with a new engine state file as "not repaired" and warns before a release, because the app database of that device can hold changes that only the lost engine state file and the old relay held. The relay sends a user webhook message when a space goes on hold. A release before every device reports can cause a fork. [LOG-15]
 
 | Record type | Signer | Content |
 | --- | --- | --- |
-| `snailfish.genesis.v1` | Recovery key | Recovery public keys, the space write level, the first device grant, the epoch 1 key commitment, and the epoch 1 key sealed to the first device and to the recovery key |
-| `snailfish.grant.v1` | Trusted device, or the recovery key | Device public keys, device name, highest protocol level, and the keys of each epoch that full records in the log still use, sealed to the new device |
-| `snailfish.epoch.v1` | Trusted device, or the recovery key | Removed devices, the devices that stay, the new key commitment, and the new key sealed to each device that stays and to the recovery key |
-| `snailfish.recovery.v1` | The current recovery key | New recovery public keys, a possession proof, and the keys of each epoch that full records in the log still use, sealed to the new recovery key. The possession proof is a signature by the new recovery signing key over a fixed label, the log ID and both new public keys. Both keys come from one recovery secret through HKDF, so the proof also shows possession of the new sealing key. A verifier refuses the record if the proof does not verify. |
-| `snailfish.device.v1` | The device | A new highest protocol level after an engine update |
-| `snailfish.level.v1` | Trusted device | A new space write level |
-| `snailfish.change.v1` | Active device | Epoch, `change_id` and ciphertext |
-| `snailfish.snapshot.v1` | Active device with an empty app outbox | Epoch, state position and digest, and the encrypted app state. It is not a security record. |
-| `snailfish.accept.v1` | Active device | The position and record hash of a snapshot that the device can import, and the applied position of the device. It is not a security record. |
+| `snailfish.genesis.v2` | Recovery key | Recovery public keys, the space write level, the first device grant, the epoch 1 key commitment, and the epoch 1 key sealed to the first device and to the recovery key |
+| `snailfish.grant.v2` | Trusted device, or the recovery key | Device public keys, device name, highest protocol level, and the keys of each epoch that full records in the log still use, sealed to the new device |
+| `snailfish.epoch.v2` | Trusted device, or the recovery key | Removed devices, the devices that stay, the new key commitment, and the new key sealed to each device that stays and to the recovery key |
+| `snailfish.recovery.v2` | The current recovery key | New recovery public keys, a possession proof, and the keys of each epoch that full records in the log still use, sealed to the new recovery key. The possession proof is a signature by the new recovery signing key over a fixed label, the log ID and both new public keys. Both keys come from one recovery secret through HKDF, so the proof also shows possession of the new sealing key. A verifier refuses the record if the proof does not verify. |
+| `snailfish.device.v2` | The device | A new highest protocol level after an engine update |
+| `snailfish.level.v2` | Trusted device | A new space write level |
+| `snailfish.change.v2` | Active device | Epoch, `change_id` and ciphertext |
+| `snailfish.snapshot.v2` | Active device with an empty app outbox | Epoch, state position and digest, and the encrypted app state. It is not a security record. |
+| `snailfish.accept.v2` | Active device | The position and record hash of a snapshot that the device can import, and the applied position of the device. It is not a security record. |
 
 A checkpoint is a signed statement of one log position and its digest. It is not a log record. The trusted device signs a checkpoint during enrollment.
 
@@ -300,7 +300,7 @@ Rules:
 - `export_state` returns the full app state with its merge metadata, for example hybrid logical clocks and tombstones. `import_state` replaces the synced app data with that state. `can_import` checks the state without a change to the app database. [CMP-2]
 - The state position of a snapshot is the applied position of the export. It must be before the position of the snapshot record, and the state digest must match the log digest at the state position. Otherwise the snapshot is not valid. The relay publishes a snapshot size limit in `GET /v1/info`. If the state is larger than the limit, the engine writes no snapshot and reports `degraded`. [CMP-3]
 - A snapshot is valid if its author is active at the position of the snapshot record. A later removal of the author does not change that. [CMP-4]
-- Each device that applies past the state position of a snapshot, decrypts the snapshot and gets true from `can_import` appends a `snailfish.accept.v1` record. The record names the snapshot position and record hash, and the applied position of the device. A device that gets false appends nothing and reports `degraded`. [CMP-5]
+- Each device that applies past the state position of a snapshot, decrypts the snapshot and gets true from `can_import` appends a `snailfish.accept.v2` record. The record names the snapshot position and record hash, and the applied position of the device. A device that gets false appends nothing and reports `degraded`. [CMP-5]
 - A snapshot is accepted at the first log position where the log holds an accept record for it from every device that is active at that position. Each counted accept record must name an applied position at or after the state position. After that, the snapshot stays accepted, also if a grant adds a device later. Each device computes this from the log content only, so every device reaches the same verdict, and the relay cannot name a snapshot as accepted. [CMP-6]
 - A device that does not accept blocks compaction. The user page marks that device with "blocks compaction", and the user can update it or remove it. A removal makes the device inactive, so it stops the block. [CMP-7]
 - The frontier is the highest state position of an accepted, valid snapshot. The usable snapshot is the accepted snapshot with that state position, and the one with the highest log position if two have the same state position. `usable_snapshot` returns it. [CMP-8]
@@ -361,7 +361,7 @@ Sample signed change, as the relay stores and serves it:
 
 ```json
 {
-  "payloadType": "snailfish.change.v1",
+  "payloadType": "snailfish.change.v2",
   "payload": "<base64 of the exact payload bytes>",
   "signatures": [ { "keyid": "d_3fa8...", "sig": "<base64 signature>" } ]
 }
@@ -385,7 +385,7 @@ Sample fetch response:
 ```json
 {
   "entries": [
-    { "position": 12, "stub": { "type": "snailfish.change.v1", "change_id": "c_77a0...", "hash": "<base64>" } },
+    { "position": 12, "stub": { "type": "snailfish.change.v2", "change_id": "c_77a0...", "hash": "<base64>" } },
     { "position": 1041, "envelope": { "...": "..." } }
   ],
   "has_more": false
@@ -411,7 +411,7 @@ The protocol has its own version numbers. They are separate from the software re
 
 Signed records:
 
-- The payload type carries the record version, for example `snailfish.change.v1`. A released record type never changes. A change to its fields or algorithms makes a new type, for example `snailfish.change.v2`. [VER-1]
+- The payload type carries the record version, for example `snailfish.change.v2`. A released record type never changes. A change to its fields or algorithms makes a new type, for example `snailfish.change.v2`. [VER-1]
 - The record version fixes the algorithms. No field in a record selects an algorithm, so there is no negotiation that an attacker can downgrade. [VER-2]
 - The engine must verify every record version that it ever wrote, for as long as the log holds a record of that version in full. [VER-3]
 - If the engine finds an unknown security record type, it stops sync with the status `stopped: update required`. It never skips a security record, because a skipped grant or removal changes the security state. [VER-4]
@@ -419,9 +419,10 @@ Signed records:
 
 Protocol levels:
 
+- Level 2 is the only level of release 0.3.0. It replaced level 1, the Ed25519 formats of release 0.2, with no migration (docs/designs/pq-signatures.md "Rollout"). The relay and the engine refuse a record, a statement or a request of level 1. The engine refuses an engine state file and a key store item of release 0.2 with `RecreateRequired` and does not convert them. The app deletes both and creates or enrolls the space again, as after a fork repair (Fork repair, FRK-6).
 - A protocol level is a set of record versions. Each engine release supports the levels up to a known maximum. [VER-6]
-- Each grant and each `snailfish.device.v1` record holds the highest level of that device. [VER-7]
-- A trusted device appends a `snailfish.level.v1` record to raise the space write level, after every active device supports the new level. [VER-8]
+- Each grant and each `snailfish.device.v2` record holds the highest level of that device. [VER-7]
+- A trusted device appends a `snailfish.level.v2` record to raise the space write level, after every active device supports the new level. [VER-8]
 - Each engine writes records at the space write level. After a level record, the relay and the engines refuse new records below that level. Old records stay valid at their positions, and an upload of a lost record at its old position does not count as a new record. [VER-9]
 - The genesis record sets the first write level. The user page shows each device that blocks a raise of the level. The user can update or remove that device. [VER-10]
 - The relay operator upgrades the relay before the engines. Each engine release states the minimum relay version that it needs. If the relay is too old, the engine stops sync with the status `stopped: relay too old`. [VER-11]
@@ -603,7 +604,7 @@ Cryptography. The `protocol` and `engine` crates use these primitives. The recor
 | Request signatures | RFC 9421 HTTP Message Signatures with the composite signature | `protocol` crate |
 | Randomness | The operating system CSPRNG | `getrandom` |
 
-The level 1 formats of `PROTOCOL.md` sign with Ed25519 alone. Release 0.3.0 moves each format to the composite signature (docs/designs/pq-signatures.md).
+Each format of protocol level 2 signs with the composite signature: each envelope, each recovery proof and each request. No format signs with Ed25519 alone (docs/designs/pq-signatures.md).
 
 Rules:
 
@@ -615,9 +616,9 @@ Rules:
 - The device ID is the SHA-256 hash of the two device public keys, so an ID cannot name a different key.
 - `verify_strict` refuses small-order public keys, small-order R values and non-canonical R values. It accepts non-canonical public key encodings. The `protocol` crate therefore refuses a public key whose bytes differ from the canonical encoding of the decoded point.
 - HPKE base mode does not authenticate the sender. Each sealed key set is therefore part of a signed security record, and the HPKE `info` value holds the log ID, epoch and recipient device ID. The record also holds a key commitment, and each device checks the opened key against it.
-- The recovery key is 128 random bits. The user sees it as Crockford base32 with a checksum. HKDF derives a 32-byte X-Wing seed and an Ed25519 signing key from it. X-Wing derives its key pair from that seed.
+- The recovery key is 128 random bits. The user sees it as Crockford base32 with a checksum. HKDF derives a 32-byte X-Wing seed and the two 32-byte seeds of a composite signing key from it. X-Wing derives its key pair from that seed.
 - Many devices encrypt with one app key and share no counter. Each change therefore uses a random 192-bit nonce. XChaCha20-Poly1305 has no RFC. The project accepts it because libsodium and other common libraries use the same construction.
-- Each signature input, HKDF `info` value, HPKE `info` value and AEAD associated data starts with a versioned type string, for example `snailfish.change.v1`.
+- Each signature input, HKDF `info` value, HPKE `info` value and AEAD associated data starts with a versioned type string, for example `snailfish.change.v2` or `snailfish.keyset.v1`.
 - The AEAD associated data of a change holds the log ID, epoch, `change_id` and author device ID. A relay cannot present a ciphertext with other routing fields.
 - Request signatures cover `@method`, `@authority`, `@path`, `@query`, `content-digest`, `created`, `expires` and a nonce. A request expires after 5 minutes. The relay keeps used nonces in SQLite until they expire.
 - The relay checks `@authority` against one public authority that the relay operator sets in configuration, for example `sync.example.net`. It ignores the `Host` header and the `X-Forwarded-Host` header. The relay does not start without this setting. If the signed authority differs, the relay returns a distinct error, and the engine reports `paused: relay authority`.
@@ -690,7 +691,7 @@ T1. The relay operator, the hosting provider, or a thief copies the relay storag
 - No key that decrypts app data exists on the relay.
 - Key sets use X-Wing, so a party that keeps a copy now cannot open them later with a large quantum computer, if ML-KEM-768 stays secure.
 - Each signature is a composite of ML-DSA-65 and Ed25519 (Wire format, WIR-10). A party that forges Ed25519 signatures, by a classical attack or a quantum computer, must also forge ML-DSA-65.
-- Limit: until release 0.3.0, the level 1 formats sign with Ed25519 alone. A party that forges Ed25519 can then forge an epoch record and choose the next app key (docs/designs/pq-signatures.md "Background").
+- A space of release 0.2 (protocol level 1) has records with Ed25519 signatures alone. Release 0.3.0 accepts no such space, so a forged level 1 record cannot enter a log of level 2 (docs/designs/pq-signatures.md "Rollout").
 - Limit: passkeys use classical algorithms. A forged passkey sign-in gives a setup token, and a setup token creates a new space only (C42).
 
 T2. An attacker steals the user's sign-in session or sign-in account.
@@ -957,7 +958,7 @@ M7, 2026-11-02:
 - C68. How does a new device read the log in a full recovery, with no active device key? A request that the current recovery ID signs is valid on the fetch and append routes, and the sign-in names the spaces of the tenant. A full recovery then needs both the sign-in, for the 128-bit tenant handle, and the recovery key. A setup token as the credential would let a stolen sign-in read the log.
 - C69. Does a removed device get `unknown_device`? No. It gets `removed`, and the engine stops with `stopped: removed`. The relay refuses its fetch, so the device cannot read its own removal, and only a distinct code tells it why.
 - C70. Do the relay and the engine keep the space state in new columns? No. Each one replays its stored security records into the shared `protocol` state for each append, repair or fetch page. Security records are few (C65), and one replay keeps one implementation of the state rules.
-- C71. Does the engine write device and level records while level 1 is the only level? No. With one level, no device record or level record is valid. The protocol crate, the relay and each engine check them, and the engine writes them with the first real level 2.
+- C71. Does the engine write device and level records while one level is the only level? No. With one level, no device record or level record is valid. The protocol crate, the relay and each engine check them, and the engine writes them with the first level above level 2. Level 2 replaced level 1 with no level record, because release 0.3.0 starts new spaces (docs/designs/pq-signatures.md "Rollout").
 - C72. How does the rate limit count clients behind a reverse proxy? By peer address, unless `--trusted-proxy` lists the peer: then the last `X-Forwarded-For` entry counts. A client sets that header itself, so the relay reads it only from a listed proxy.
 
 ## Alternatives considered

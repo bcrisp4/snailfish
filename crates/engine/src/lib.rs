@@ -25,20 +25,25 @@ use std::path::Path;
 
 use rusqlite::Connection;
 pub use snailfish_protocol as protocol;
+use snailfish_protocol::composite::{self, SecretKey};
 use snailfish_protocol::encoding::{Hash32, decode_id, encode_id};
 use snailfish_protocol::keys;
 use snailfish_protocol::records::Position;
-use snailfish_protocol::sig::SecretKey;
 
 pub use lifecycle::{Import, import_file};
 pub use removal::ActiveDevice;
 pub use sync::Sync;
 
 /// The schema version of the engine state file ([VER-14]).
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
+
+/// The newest schema version of release 0.2, protocol level 1. The engine
+/// refuses a state file at this version or below
+/// (docs/designs/pq-signatures.md "Rollout").
+pub const LEVEL_1_SCHEMA_VERSION: i64 = 7;
 
 /// The protocol levels that this engine can write ([VER-6]).
-pub const MAX_LEVEL: u64 = 1;
+pub const MAX_LEVEL: u64 = 2;
 
 /// The most rows of one `enqueue_many` call ([DLV-4]).
 pub const MAX_ENQUEUE: usize = 500;
@@ -64,6 +69,16 @@ pub enum EngineError {
     Storage(String),
     /// The operating system CSPRNG failed.
     Random,
+    /// The engine state file or the key store item is from release 0.2
+    /// (protocol level 1, Ed25519 keys). The engine does not convert it, and
+    /// it changes nothing. The app deletes the state file and the key item,
+    /// then creates the space again (scenario S1) or enrolls the device, as
+    /// after a fork repair ([FRK-6], docs/designs/pq-signatures.md
+    /// "Rollout").
+    RecreateRequired {
+        /// The item: `state file` or `key store item`.
+        cause: String,
+    },
     /// The engine got a response that it did not ask for.
     UnexpectedResponse,
     /// The app gave an input that breaks the API contract, for example more
@@ -93,6 +108,10 @@ impl std::fmt::Display for EngineError {
             ),
             Self::Storage(e) => write!(f, "engine storage: {e}"),
             Self::Random => f.write_str("the operating system CSPRNG failed"),
+            Self::RecreateRequired { cause } => write!(
+                f,
+                "recreate required: the {cause} is from release 0.2 (protocol level 1). Delete it, then create or enroll the space again"
+            ),
             Self::UnexpectedResponse => f.write_str("the engine did not expect a response"),
             Self::Invalid(e) => write!(f, "invalid input: {e}"),
             Self::ResetRequired => {
@@ -109,6 +128,12 @@ impl std::error::Error for EngineError {}
 impl From<rusqlite::Error> for EngineError {
     fn from(e: rusqlite::Error) -> Self {
         Self::Storage(e.to_string())
+    }
+}
+
+impl From<composite::SignError> for EngineError {
+    fn from(_: composite::SignError) -> Self {
+        Self::Random
     }
 }
 
@@ -149,8 +174,14 @@ pub enum Status {
     /// position before the grant ([LOG-12]). A device that is active in the
     /// relay log must repair it.
     RepairNeedsAnotherDevice,
-    /// `stopped: relay too old` ([VER-11]).
+    /// `stopped: relay too old` ([VER-11]): the relay lists no level of
+    /// this engine, and only lower levels. The relay operator must update
+    /// the relay (`PROTOCOL.md` 10.4).
     RelayTooOld,
+    /// `stopped: update required`: the relay lists no level of this
+    /// engine, and only higher levels. The user must update the app
+    /// (`PROTOCOL.md` 10.4).
+    UpdateRequired,
     /// `stopped: clock skew`: the relay refused a request as expired after
     /// a clock correction.
     ClockSkew,
@@ -198,6 +229,7 @@ impl Status {
             Self::Quota => "paused: quota",
             Self::RepairNeedsAnotherDevice => "paused: repair needs another device",
             Self::RelayTooOld => "stopped: relay too old",
+            Self::UpdateRequired => "stopped: update required",
             Self::ClockSkew => "stopped: clock skew",
             Self::Fork { .. } => "stopped: fork",
             Self::SetupFailed { .. } => "stopped: setup failed",
@@ -236,8 +268,9 @@ pub struct Request {
 /// store and gives them to [`Engine::open`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct DeviceKeys {
-    /// The Ed25519 signing seed.
-    pub sign_seed: [u8; 32],
+    /// The composite signing key `mldsa_seed || ed_seed` (`PROTOCOL.md`
+    /// 7.4): two independent 32-byte seeds.
+    pub sign_seed: [u8; composite::SK_LEN],
     /// The X-Wing seed.
     pub seal_seed: [u8; 32],
     /// The app key of epoch 1. All zero if the app does not know it yet,
@@ -432,7 +465,7 @@ impl Engine {
             .map_err(|e| EngineError::Invalid(format!("log ID: {e}")))?;
         decode_id::<16>(&space.tenant, "t_")
             .map_err(|e| EngineError::Invalid(format!("tenant handle: {e}")))?;
-        let sign = SecretKey::from_seed(&keys.sign_seed);
+        let sign = SecretKey::from_bytes(&keys.sign_seed);
         let device_id = keys::device_id(&sign.public(), &keys::seal_public(&keys.seal_seed));
         let db = Connection::open(data_dir.join(STATE_FILE))?;
         state::open(&db, &log_id, &device_id, checkpoint)?;
@@ -708,6 +741,13 @@ fn refuse_newer(db: &Connection) -> Result<i64, EngineError> {
     let found: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if found > SCHEMA_VERSION {
         return Err(EngineError::SchemaTooNew { found });
+    }
+    // Version 0 is a new file. A file of release 0.2 or older holds a log
+    // of Ed25519 records that this engine cannot verify.
+    if (1..=LEVEL_1_SCHEMA_VERSION).contains(&found) {
+        return Err(EngineError::RecreateRequired {
+            cause: "state file".into(),
+        });
     }
     Ok(found)
 }

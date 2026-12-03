@@ -42,10 +42,10 @@ The reference function `refLevel` reads the relay log only. It does not call `va
 
 ## Not covered
 
-- The set of record versions of each level. `crates/protocol` holds the table, and its tests use a synthetic level 2.
+- The set of record versions of each level. `crates/protocol` holds the table. Level 2 is the only real level, so its tests use a synthetic level 3.
 - A repair upload of a lost record at its old position ([VER-9] exception). `specs/epochs` and `specs/delivery` cover repair.
 - The user page list of the devices that block a raise ([VER-10]). It is presentation of the device levels.
-- [VER-11] (relay too old). It is an engine check of `GET /v1/info`.
+- [VER-11] (relay too old) and `update required` (`PROTOCOL.md` 10.4). They are engine checks of `GET /v1/info`. Rust: `crates/engine/src/tests.rs::relay_without_engine_level_names_the_update`.
 - A malicious relay, signatures and bases (`specs/spacelog`).
 - Liveness.
 
@@ -53,11 +53,11 @@ The reference function `refLevel` reads the relay log only. It does not call `va
 
 | Scenario in `test.qnt` | Rust tests |
 | --- | --- |
-| `raiseAfterUpdatesTest`, `removalThenRaiseTest`, `downgradeRefusedTest` | `crates/protocol/tests/removal.rs::level_raise_needs_every_active_device` (synthetic level 2) |
+| `raiseAfterUpdatesTest`, `removalThenRaiseTest`, `downgradeRefusedTest` | `crates/protocol/tests/removal.rs::level_raise_needs_every_active_device` (synthetic level 3) |
 | `lowLevelRefusedTest` | `crates/protocol/tests/removal.rs::a_type_that_the_write_level_drops_is_unsupported` |
 | `grantRaceTest` | `crates/protocol/tests/space.rs::grant_below_the_genesis_write_level_is_refused`, `crates/relay/tests/hardening.rs::write_level_is_stored_and_refuses_a_lower_device_level` |
 
-The engine writes no device or level record while level 1 is the only level (DESIGN.md C71).
+The engine writes no device or level record while level 2 is the only level (DESIGN.md C71). The model levels are abstract integers: model level 1 maps to protocol level 2, and model level 2 to a later level.
 
 ## Commands
 

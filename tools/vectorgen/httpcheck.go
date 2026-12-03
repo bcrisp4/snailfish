@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/hex"
 	"fmt"
 	"regexp"
@@ -84,7 +83,7 @@ func checkHTTPWith(h *httpJ, w *world, mut string) error {
 			return fmt.Errorf("signed %s: signature_base differs from 8.4", c.Name)
 		}
 		sig, err := hex.DecodeString(c.Sig)
-		if err != nil || !ed25519.Verify(sg.signPk, []byte(c.SignatureBase), sig) {
+		if err != nil || !verifySig(sg.signPk, []byte(c.SignatureBase), sig) {
 			return fmt.Errorf("signed %s: signature does not verify", c.Name)
 		}
 		want := [][2]string{{"content-digest", c.ContentDigest}, {"signature-input", "sf=" + c.SignatureParams},

@@ -43,7 +43,7 @@ async fn health_and_info_are_unsigned_and_carry_the_time() {
     let (st, time, body) = call(&fx, get("/v1/info")).await;
     assert_eq!((st, time), (StatusCode::OK, Some(now)));
     let info = wire::parse_info(&body).unwrap();
-    assert_eq!(info.levels, [1]);
+    assert_eq!(info.levels, [2]);
     assert_eq!(info.limits, common::limits_of(&fx.h));
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["time"], now);

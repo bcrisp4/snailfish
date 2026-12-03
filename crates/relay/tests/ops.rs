@@ -180,7 +180,7 @@ fn staged_stub_is_refused() {
     let base = head_of(&fx, 3);
     let cid = [0u8; 16];
     let body = format!(
-        r#"{{"base":{{"position":3,"digest":"{}"}},"entries":[{{"position":4,"stub":{{"type":"snailfish.change.v1","change_id":"c_{}","hash":"{}"}}}}]}}"#,
+        r#"{{"base":{{"position":3,"digest":"{}"}},"entries":[{{"position":4,"stub":{{"type":"snailfish.change.v2","change_id":"c_{}","hash":"{}"}}}}]}}"#,
         encode_b64(&base.digest),
         "00".repeat(16),
         encode_b64(&[0; 32]),
@@ -194,7 +194,7 @@ fn staged_stub_is_refused() {
         digest: digest_next(
             &base.digest,
             4,
-            &entry_hash("snailfish.change.v1", Some(&cid), &[0; 32]),
+            &entry_hash("snailfish.change.v2", Some(&cid), &[0; 32]),
         ),
     };
     let fin = wire::repair_finish_body(&wire::RepairFinish { session: sid, tip });
@@ -354,7 +354,7 @@ fn schema_three_files_migrate_forward() {
         .unwrap()
         .iter()
         .map(|e| common::s(&e["envelope"]))
-        .filter(|e| e.contains("\"snailfish.change.v1\""))
+        .filter(|e| e.contains("\"snailfish.change.v2\""))
         .map(|e| e.len() as u64)
         .sum();
     assert!(want > 0);

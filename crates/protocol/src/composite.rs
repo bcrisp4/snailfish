@@ -1,13 +1,17 @@
 //! The composite ML-DSA-65 and Ed25519 signature (`PROTOCOL.md` 7.4,
 //! [WIR-10]).
 //!
-//! No format uses it yet. [`PublicKey::verify`] is the one function that
-//! verifies a composite signature, and it requires both components.
+//! Each signature of protocol level 2 uses it: envelopes, recovery proofs
+//! and requests. [`PublicKey::verify`] is the one function that verifies a
+//! signature, and it requires both components. No other path of the crate
+//! verifies a signature.
 
 use ml_dsa::{MlDsa65, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey, VerifyingKey};
 
 use crate::encoding::frame;
-use crate::sig::{self, SigError};
+use crate::{pae, sig};
+
+pub use crate::sig::SigError;
 
 /// The label: the FIPS 204 context of the ML-DSA-65 component and the first
 /// frame part of the Ed25519 input.
@@ -26,6 +30,11 @@ pub const PK_LEN: usize = MLDSA_PK_LEN + ED_PK_LEN;
 pub const SIG_LEN: usize = MLDSA_SIG_LEN + ED_SIG_LEN;
 /// Bytes of `sign_sk`: `mldsa_seed || ed_seed`.
 pub const SK_LEN: usize = 64;
+
+/// The bytes of a composite public key `sign_pk`.
+pub type PkBytes = [u8; PK_LEN];
+/// The bytes of a composite signature `sig`.
+pub type SigBytes = [u8; SIG_LEN];
 
 /// A refused composite key or signature. Each value is one failed step of
 /// `PROTOCOL.md` 7.4.
@@ -95,9 +104,13 @@ fn both(mldsa_ok: bool, ed: Result<(), SigError>) -> Result<(), CompositeError> 
 }
 
 /// A composite public key that passed steps 1 and 2 of `PROTOCOL.md` 7.4.
+///
+/// The ML-DSA-65 key is boxed, because its expanded form is tens of KB. A
+/// 2 MiB thread stack, for example a test thread or a Tokio worker, must not
+/// hold it.
 #[derive(Clone)]
 pub struct PublicKey {
-    mldsa: VerifyingKey<MlDsa65>,
+    mldsa: Box<VerifyingKey<MlDsa65>>,
     ed: sig::PublicKey,
 }
 
@@ -111,7 +124,7 @@ impl PublicKey {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CompositeError> {
         let (m, e) = split_pk(bytes)?;
         let ed = sig::PublicKey::from_bytes(e).map_err(CompositeError::BadKey)?;
-        let mldsa = VerifyingKey::<MlDsa65>::decode(&(*m).into());
+        let mldsa = Box::new(VerifyingKey::<MlDsa65>::decode(&(*m).into()));
         Ok(Self { mldsa, ed })
     }
 
@@ -138,6 +151,21 @@ impl PublicKey {
         let ed = self.ed.verify_raw(&frame(&[LABEL, msg]), e);
         both(mldsa_ok, ed)
     }
+
+    /// Verify a record signature over `PAE(payload_type, payload)`
+    /// ([WIR-1]) with [`PublicKey::verify`].
+    ///
+    /// # Errors
+    ///
+    /// As [`PublicKey::verify`].
+    pub fn verify_record(
+        &self,
+        payload_type: &str,
+        payload: &[u8],
+        sig: &[u8],
+    ) -> Result<(), CompositeError> {
+        self.verify(&pae::encode(payload_type, payload), sig)
+    }
 }
 
 /// Run each step of `PROTOCOL.md` 7.4 on raw bytes, and report the first step
@@ -152,9 +180,14 @@ pub fn verify(sign_pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), CompositeErr
     PublicKey::from_bytes(sign_pk)?.verify(msg, sig)
 }
 
-/// A composite signing key: two independent 32-byte seeds.
+/// A composite signing key: two independent 32-byte seeds. A clone is a
+/// second copy of the secret, for an exchange that outlives its engine, for
+/// example an import.
+///
+/// The ML-DSA-65 key is boxed for the same reason as in [`PublicKey`].
+#[derive(Clone)]
 pub struct SecretKey {
-    mldsa: MlDsaSigningKey<MlDsa65>,
+    mldsa: Box<MlDsaSigningKey<MlDsa65>>,
     ed: sig::SecretKey,
 }
 
@@ -164,7 +197,7 @@ impl SecretKey {
     #[must_use]
     pub fn from_seeds(mldsa_seed: &[u8; 32], ed_seed: &[u8; 32]) -> Self {
         Self {
-            mldsa: MlDsaSigningKey::from_seed(&(*mldsa_seed).into()),
+            mldsa: Box::new(MlDsaSigningKey::from_seed(&(*mldsa_seed).into())),
             ed: sig::SecretKey::from_seed(ed_seed),
         }
     }
@@ -209,6 +242,30 @@ impl SecretKey {
             .sign_randomized(msg, LABEL, &mut getrandom::SysRng)
             .map_err(|_| SignError)?;
         Ok(self.join(&m, msg))
+    }
+
+    /// Sign `PAE(payload_type, payload)` ([WIR-1]) with [`SecretKey::sign`].
+    ///
+    /// # Errors
+    ///
+    /// [`SignError`] if the CSPRNG fails.
+    pub fn sign_record(&self, payload_type: &str, payload: &[u8]) -> Result<SigBytes, SignError> {
+        self.sign(&pae::encode(payload_type, payload))
+    }
+
+    /// Sign `PAE(payload_type, payload)` with the deterministic mode, for
+    /// the shared test vectors.
+    ///
+    /// # Errors
+    ///
+    /// [`SignError`] if ML-DSA-65 refuses the context.
+    #[cfg(feature = "test-vectors")]
+    pub fn sign_record_deterministic(
+        &self,
+        payload_type: &str,
+        payload: &[u8],
+    ) -> Result<SigBytes, SignError> {
+        self.sign_deterministic(&pae::encode(payload_type, payload))
     }
 
     /// Sign `msg` with the deterministic ML-DSA-65 mode, for the shared test

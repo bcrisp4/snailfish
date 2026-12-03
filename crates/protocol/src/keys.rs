@@ -6,6 +6,7 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hpke::rand_core::{TryCryptoRng, TryRng};
 use hpke::{Deserializable as _, Kem as _, OpModeR, OpModeS, Serializable as _};
 
+use crate::composite::PkBytes;
 use crate::encoding::{Hash32, frame, hash_frame, u64be};
 
 type Kem = hpke::kem::XWing;
@@ -64,14 +65,14 @@ pub fn random_bytes<const N: usize>() -> Result<[u8; N], KeyError> {
 
 /// The device ID of a device: `PROTOCOL.md` 2.2.
 #[must_use]
-pub fn device_id(sign_pk: &[u8; 32], seal_pk: &[u8; SEAL_PK_LEN]) -> Hash32 {
-    hash_frame(&[b"snailfish.device-id.v1", sign_pk, seal_pk])
+pub fn device_id(sign_pk: &PkBytes, seal_pk: &[u8; SEAL_PK_LEN]) -> Hash32 {
+    hash_frame(&[b"snailfish.device-id.v2", sign_pk, seal_pk])
 }
 
 /// The recovery ID of a recovery key: `PROTOCOL.md` 2.2.
 #[must_use]
-pub fn recovery_id(sign_pk: &[u8; 32], seal_pk: &[u8; SEAL_PK_LEN]) -> Hash32 {
-    hash_frame(&[b"snailfish.recovery-id.v1", sign_pk, seal_pk])
+pub fn recovery_id(sign_pk: &PkBytes, seal_pk: &[u8; SEAL_PK_LEN]) -> Hash32 {
+    hash_frame(&[b"snailfish.recovery-id.v2", sign_pk, seal_pk])
 }
 
 /// The key commitment of the app key of one epoch: `PROTOCOL.md` 6.2.
@@ -436,6 +437,15 @@ mod tests {
             idx in 0usize..SEAL_PK_LEN,
             bit in 0u8..8,
         ) {
+            // Both ends of the composite key vary: the ML-DSA-65 part and the
+            // Ed25519 part.
+            let wide = |s: [u8; 32]| {
+                let mut k = [0u8; crate::composite::PK_LEN];
+                k[..32].copy_from_slice(&s);
+                k[crate::composite::PK_LEN - 32..].copy_from_slice(&s);
+                k
+            };
+            let (sign, sign2) = (wide(sign), wide(sign2));
             prop_assert_ne!(device_id(&sign, &seal), recovery_id(&sign, &seal));
             let mut seal2 = seal;
             seal2[idx] ^= 1 << bit;

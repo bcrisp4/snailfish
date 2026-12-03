@@ -4,7 +4,6 @@ package main
 // 11 to 15, 8.6 steps 5 to 7, section 13).
 
 import (
-	"crypto/ed25519"
 	"fmt"
 	"strings"
 )
@@ -57,7 +56,7 @@ func (m *m7Builder) epoch(au *party, base string, e int, removed, stay []*party,
 	if len(removed) > 0 {
 		removedList = ids(removed...)
 	}
-	env, _, rh := signEnv(au, "snailfish.epoch.v1", obj(
+	env, _, rh := signEnv(au, "snailfish.epoch.v2", obj(
 		"log", q(m.log), "author", q(au.idText), "base", base,
 		"epoch", fmt.Sprint(e), "removed", removedList, "stay", ids(stay...),
 		"commitment", q(b64(commitment(m.w.logID, e, m.w.appKeys[2]))), "keys", m.keys([]int{e}, to...)))
@@ -65,7 +64,7 @@ func (m *m7Builder) epoch(au *party, base string, e int, removed, stay []*party,
 }
 
 func (m *m7Builder) grant(au, to *party, level int, base string, epochs []int) string {
-	env, _, _ := signEnv(au, "snailfish.grant.v1", obj(
+	env, _, _ := signEnv(au, "snailfish.grant.v2", obj(
 		"log", q(m.log), "author", q(au.idText), "base", base,
 		"device", deviceRaw(to, to.name, level), "keys", m.keys(epochs, to)))
 	return env
@@ -73,8 +72,8 @@ func (m *m7Builder) grant(au, to *party, level int, base string, epochs []int) s
 
 // recovery signs a recovery record by au that names the keys of nu.
 func (m *m7Builder) recovery(au, nu *party, base string, epochs []int) (string, []byte) {
-	proof := ed25519.Sign(nu.signPriv, frame(s("snailfish.recovery-proof.v1"), m.w.logID, nu.signPk, nu.sealPk))
-	env, _, rh := signEnv(au, "snailfish.recovery.v1", obj(
+	proof := nu.sign(frame(s("snailfish.recovery-proof.v1"), m.w.logID, nu.signPk, nu.sealPk))
+	env, _, rh := signEnv(au, "snailfish.recovery.v2", obj(
 		"log", q(m.log), "author", q(au.idText), "base", base,
 		"recovery", keysRaw(nu), "proof", q(b64(proof)), "keys", m.keys(epochs, nu)))
 	return env, rh
@@ -102,9 +101,9 @@ func m7AppendCases(b *logBuilder, w *world, logText, base4 string, change change
 	recRemoveB, _ := m.epoch(R1, base4, 2, []*party{B}, []*party{A}, R1)
 	rotate, rotateRh := m.epoch(A, base4, 2, nil, []*party{A, B}, R1)
 	recToR2, recToR2rh := m.recovery(R1, R2, base4, []int{1})
-	after5 := m.after("snailfish.epoch.v1", removeBrh)
-	afterRot := m.after("snailfish.epoch.v1", rotateRh)
-	afterRec := m.after("snailfish.recovery.v1", recToR2rh)
+	after5 := m.after("snailfish.epoch.v2", removeBrh)
+	afterRot := m.after("snailfish.epoch.v2", rotateRh)
+	afterRec := m.after("snailfish.recovery.v2", recToR2rh)
 	cases := []appendCase{
 		// 10.6 step 13, epoch records ([LOG-8], T8).
 		{"epoch-removes-device", A, []string{removeB}, []string{"stored:5"}, 0, nil},
@@ -120,19 +119,23 @@ func m7AppendCases(b *logBuilder, w *world, logText, base4 string, change change
 			change(A, 41, base4, 1, logText, `{"op":"old"}`),
 			change(A, 42, base4, 2, logText, `{"op":"new"}`)}, []string{"stored:5", "refused:wrong_epoch", "stored:6"}, 0, nil},
 		// 10.6 step 13, grants after a rotation and after a removal.
-		{"grant-after-rotation-misses-an-epoch", A, []string{rotate, m.grant(A, C, 1, afterRot, []int{1})}, []string{"stored:5", "refused:invalid_record"}, 0, nil},
-		{"grant-after-rotation-holds-each-epoch", A, []string{rotate, m.grant(A, C, 1, afterRot, []int{1, 2})}, []string{"stored:5", "stored:6"}, 0, nil},
-		{"grant-of-removed-device", A, []string{removeB, m.grant(A, B, 1, after5, []int{1, 2})}, []string{"stored:5", "refused:invalid_record"}, 0, nil},
+		{"grant-after-rotation-misses-an-epoch", A, []string{rotate, m.grant(A, C, 2, afterRot, []int{1})}, []string{"stored:5", "refused:invalid_record"}, 0, nil},
+		{"grant-after-rotation-holds-each-epoch", A, []string{rotate, m.grant(A, C, 2, afterRot, []int{1, 2})}, []string{"stored:5", "stored:6"}, 0, nil},
+		{"grant-of-removed-device", A, []string{removeB, m.grant(A, B, 2, after5, []int{1, 2})}, []string{"stored:5", "refused:invalid_record"}, 0, nil},
 		// 10.6 steps 7 and 13, recovery records (T9).
 		{"recovery-record", B, []string{recToR2}, []string{"stored:5"}, 0, nil},
 		{"recovery-record-same-key", B, []string{func() string { e, _ := m.recovery(R1, R1, base4, []int{1}); return e }()}, []string{"refused:invalid_record"}, 0, nil},
 		{"recovery-record-not-current", B, []string{func() string { e, _ := m.recovery(R2, R1, base4, []int{1}); return e }()}, []string{"refused:not_active"}, 0, nil},
-		{"recovery-then-old-key", B, []string{recToR2, m.grant(R1, C, 1, afterRec, []int{1})}, []string{"stored:5", "refused:not_active"}, 0, nil},
-		{"recovery-then-new-key", B, []string{recToR2, m.grant(R2, C, 1, afterRec, []int{1})}, []string{"stored:5", "stored:6"}, 0, nil},
+		{"recovery-then-old-key", B, []string{recToR2, m.grant(R1, C, 2, afterRec, []int{1})}, []string{"stored:5", "refused:not_active"}, 0, nil},
+		{"recovery-then-new-key", B, []string{recToR2, m.grant(R2, C, 2, afterRec, []int{1})}, []string{"stored:5", "stored:6"}, 0, nil},
 		// 10.6 steps 11 and 13, levels ([VER-7] to [VER-9]).
-		{"device-record-same-level", B, []string{m.level("snailfish.device.v1", B, base4, 1)}, []string{"refused:invalid_record"}, 0, nil},
-		{"device-record-above-relay-level", B, []string{m.level("snailfish.device.v1", B, base4, 2)}, []string{"refused:unsupported"}, 0, nil},
-		{"level-record-same-level", A, []string{m.level("snailfish.level.v1", A, base4, 1)}, []string{"refused:invalid_record"}, 0, nil},
+		// Level 2 is the only level, so no device or level record is valid
+		// (DESIGN.md C71).
+		{"device-record-same-level", B, []string{m.level("snailfish.device.v2", B, base4, 2)}, []string{"refused:invalid_record"}, 0, nil},
+		{"device-record-above-relay-level", B, []string{m.level("snailfish.device.v2", B, base4, 3)}, []string{"refused:unsupported"}, 0, nil},
+		{"level-record-same-level", A, []string{m.level("snailfish.level.v2", A, base4, 2)}, []string{"refused:invalid_record"}, 0, nil},
+		// 6.2: a device object of level 1 is below the write level 2.
+		{"grant-level-below-write-level", A, []string{m.grant(A, C, 1, base4, []int{1})}, []string{"refused:invalid_record"}, 0, nil},
 	}
 	return cases, m.err
 }
@@ -267,12 +270,12 @@ func replayReserve(sp *space, c reserveJ, keyid string, lim limitsJ) (reserveJ, 
 func buildReserve(h *httpJ, b *logBuilder, w *world, sp *space, change changeFn) error {
 	m := &m7Builder{b: b, w: w, log: w.logIDText, base4: b.baseRaw(4)}
 	A, B, C, R1 := w.A, w.B, w.C, w.R1
-	grantC := m.grant(A, C, 1, m.base4, []int{1})
-	recGrantC := m.grant(R1, C, 1, m.base4, []int{1})
+	grantC := m.grant(A, C, 2, m.base4, []int{1})
+	recGrantC := m.grant(R1, C, 2, m.base4, []int{1})
 	newB := change(B, 50, m.base4, 1, w.logIDText, `{"op":"add","task":9}`)
 	rot := func(base string) string { e, _ := m.epoch(A, base, 2, nil, []*party{A, B, C}, R1); return e }
 	grantRh := recordHashOf(grantC)
-	after := posRaw(5, digestN(b.digests[4], 5, entryHash("snailfish.grant.v1", nil, grantRh)))
+	after := posRaw(5, digestN(b.digests[4], 5, entryHash("snailfish.grant.v2", nil, grantRh)))
 	rotAfter := rot(after)
 	if m.err != nil {
 		return m.err

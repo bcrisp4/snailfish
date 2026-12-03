@@ -11,7 +11,6 @@ use snailfish_protocol::hash;
 use snailfish_protocol::keys;
 use snailfish_protocol::records::{self, Author, Body, Record};
 use snailfish_protocol::recovery;
-use snailfish_protocol::sig;
 
 /// A refused input. The message names the rule and holds no secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,15 +99,18 @@ pub fn frame(parts: &[Vec<u8>]) -> Vec<u8> {
     encoding::frame(&parts.iter().map(Vec::as_slice).collect::<Vec<_>>())
 }
 
-/// The Ed25519 public key of a 32-byte seed.
+/// The composite public key `sign_pk` of a 64-byte signing key
+/// `mldsa_seed || ed_seed` (`PROTOCOL.md` 7.4).
 ///
 /// # Errors
 ///
-/// Refuses a seed that is not 32 bytes.
-pub fn sign_public_key(seed: &[u8]) -> Result<Vec<u8>, CodecError> {
-    Ok(sig::SecretKey::from_seed(&arr(seed, "seed")?)
-        .public()
-        .to_vec())
+/// Refuses a signing key that is not 64 bytes.
+pub fn sign_public_key(sign_sk: &[u8]) -> Result<Vec<u8>, CodecError> {
+    Ok(
+        composite::SecretKey::from_bytes(&arr(sign_sk, "signing key")?)
+            .public()
+            .to_vec(),
+    )
 }
 
 /// The X-Wing public key of a 32-byte seed.
@@ -124,8 +126,8 @@ pub fn seal_public_key(seed: &[u8]) -> Result<Vec<u8>, CodecError> {
 ///
 /// # Errors
 ///
-/// Refuses a signing key that is not 32 bytes and a sealing key that is not
-/// 1,216 bytes. An ID of a key with the wrong size names no device.
+/// Refuses a signing key that is not 1,984 bytes and a sealing key that is
+/// not 1,216 bytes. An ID of a key with the wrong size names no device.
 pub fn device_id(sign_pk: &[u8], seal_pk: &[u8]) -> Result<String, CodecError> {
     Ok(encode_id(
         "d_",
@@ -137,8 +139,8 @@ pub fn device_id(sign_pk: &[u8], seal_pk: &[u8]) -> Result<String, CodecError> {
 ///
 /// # Errors
 ///
-/// Refuses a signing key that is not 32 bytes and a sealing key that is not
-/// 1,216 bytes.
+/// Refuses a signing key that is not 1,984 bytes and a sealing key that is
+/// not 1,216 bytes.
 pub fn recovery_id(sign_pk: &[u8], seal_pk: &[u8]) -> Result<String, CodecError> {
     Ok(encode_id(
         "r_",
@@ -164,7 +166,7 @@ pub fn parse_envelope(text: &[u8]) -> Result<Envelope, CodecError> {
 ///
 /// # Errors
 ///
-/// Refuses a signature that is not 64 bytes.
+/// Refuses a signature that is not 3,373 bytes.
 pub fn envelope_to_json(env: &Envelope, keyid: &str) -> Result<String, CodecError> {
     Ok(envelope::write_json(
         &env.payload_type,
@@ -178,7 +180,7 @@ pub fn envelope_to_json(env: &Envelope, keyid: &str) -> Result<String, CodecErro
 ///
 /// # Errors
 ///
-/// Refuses a signature that is not 64 bytes.
+/// Refuses a signature that is not 3,373 bytes.
 pub fn record_hash(payload_type: &str, payload: &[u8], sig: &[u8]) -> Result<Vec<u8>, CodecError> {
     Ok(hash::record_hash(payload_type, payload, &arr(sig, "sig")?).to_vec())
 }
@@ -218,15 +220,6 @@ pub fn digest0(log_id_text: &str) -> Result<Vec<u8>, CodecError> {
 /// Refuses inputs that are not 32 bytes.
 pub fn digest_next(prev: &[u8], n: u64, entry_hash: &[u8]) -> Result<Vec<u8>, CodecError> {
     Ok(hash::digest_next(&arr(prev, "prev")?, n, &arr(entry_hash, "entry_hash")?).to_vec())
-}
-
-/// Verify an Ed25519 signature over raw bytes (`PROTOCOL.md` 7.1).
-#[must_use]
-pub fn ed25519_verify(public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool {
-    let (Ok(pk), Ok(s)) = (arr::<32>(public_key, "pk"), arr::<64>(signature, "sig")) else {
-        return false;
-    };
-    sig::PublicKey::from_bytes(&pk).is_ok_and(|k| k.verify_raw(msg, &s).is_ok())
 }
 
 /// The result of the composite verifier: valid, or the first step of
@@ -269,7 +262,8 @@ pub fn composite_verify(sign_pk: &[u8], msg: &[u8], sig: &[u8]) -> CompositeChec
     }
 }
 
-/// Verify a record signature over `PAE(payload_type, payload)` ([WIR-1]).
+/// Verify a composite record signature over `PAE(payload_type, payload)`
+/// ([WIR-1], [WIR-10]).
 #[must_use]
 pub fn verify_record(
     public_key: &[u8],
@@ -277,11 +271,11 @@ pub fn verify_record(
     payload: &[u8],
     signature: &[u8],
 ) -> bool {
-    ed25519_verify(
+    composite_verify(
         public_key,
         &snailfish_protocol::pae::encode(payload_type, payload),
         signature,
-    )
+    ) == CompositeCheck::Valid
 }
 
 /// Classify a payload type.

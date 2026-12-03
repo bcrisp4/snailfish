@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -198,7 +197,7 @@ func checkAuthorize(query string) error {
 type setupBody struct {
 	code, verifier, redirect string
 	deviceID                 string
-	sign                     ed25519.PublicKey
+	sign                     []byte
 }
 
 // parseSetupBody is step 2 of 12.3.
@@ -221,7 +220,7 @@ func parseSetupBody(body string) (*setupBody, error) {
 	if err := checkRedirectURI(redirect); err != nil {
 		return nil, err
 	}
-	id := "d_" + hx(sha(frame(s("snailfish.device-id.v1"), sign, seal)))
+	id := "d_" + hx(sha(frame(s("snailfish.device-id.v2"), sign, seal)))
 	return &setupBody{code, verifier, redirect, id, sign}, nil
 }
 
@@ -316,6 +315,16 @@ func putSpace(keyid, path, body, existing string, tokens []heldTokenJ, devices m
 	sp, err := newSpaceFromEnvelopes(logText, []string{genesis})
 	if err != nil {
 		return fail("invalid_record")
+	}
+	// A level that the relay knows (6.2).
+	if sp.writeLevel != relayLevel && mut != "put-any-level" {
+		return fail("invalid_record")
+	}
+	// The first device has a device level that is not below the write level.
+	for _, dl := range sp.devLevel {
+		if dl < sp.writeLevel && mut != "put-any-device-level" {
+			return fail("invalid_record")
+		}
 	}
 	// 8.6 step 5: the device of the genesis record.
 	if sp.active[keyid] == nil {

@@ -8,9 +8,16 @@ A tag `v<version>` makes a GitHub release with the notes of its section. The Pyt
 
 ### Added
 
-- The composite ML-DSA-65 and Ed25519 signature of `PROTOCOL.md` 7.4 in the `protocol` crate, with shared vectors and the NIST ACVP ML-DSA-65 vectors. No format uses it yet.
+- The composite ML-DSA-65 and Ed25519 signature of `PROTOCOL.md` 7.4 in the `protocol` crate, with shared vectors and the NIST ACVP ML-DSA-65 vectors.
+- The engine status `stopped: update required` when the relay lists only protocol levels above the level of the engine (`PROTOCOL.md` 10.4).
+- The engine error `RecreateRequired` (`SnailfishError.RecreateRequired` in the bindings) for an engine state file or a key store item of release 0.2. The sample app deletes both at startup, keeps its tasks and turns sync off.
 
 ### Changed
+
+- Protocol level 2 replaces level 1. Each record, statement and request uses the composite signature. The payload types are `snailfish.<kind>.v2`, the `sign` key is 1,984 bytes, a signature is 3,373 bytes, and requests use `alg="mldsa65-ed25519"` and `tag="snailfish.request.v2"`. The device ID, recovery ID and recovery key derivation labels changed. The relay and the engine accept level 2 only, and `GET /v1/info` lists `[2]`.
+- The device signing key is 64 bytes, and the key store item is 128 bytes. The engine state file schema version is 8.
+- The relay refuses a genesis record with a level other than 2, or with a first device below its write level.
+- The Ed25519 module of the `protocol` crate is private. The bindings no longer export `ed25519_verify`. `verify_record` verifies a composite signature.
 
 - The relay webhook client offers the X25519MLKEM768 hybrid post-quantum key exchange first, with X25519 as the fallback. It uses the `aws-lc-rs` provider of rustls, not `ring`.
 

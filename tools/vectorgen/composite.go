@@ -68,6 +68,10 @@ type compositeKey struct {
 func newCompositeKey(name string) (*compositeKey, error) {
 	ms := sha(s("snailfish.vectors.composite." + name + ".mldsa"))
 	es := sha(s("snailfish.vectors.composite." + name + ".ed25519"))
+	return compositeKeyFromSeeds(name, ms, es)
+}
+
+func compositeKeyFromSeeds(name string, ms, es []byte) (*compositeKey, error) {
 	m, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), ms)
 	if err != nil {
 		return nil, err
@@ -93,6 +97,19 @@ func (k *compositeKey) sign(msg []byte) ([]byte, error) {
 	}
 	return append(ms, ed25519.Sign(k.ed, frame(s(compositeLabel), msg))...), nil
 }
+
+// mustSign is sign for the fixed label. SignDeterministic fails only for a
+// context over 255 bytes, so an error is a bug of the generator.
+func (k *compositeKey) mustSign(msg []byte) []byte {
+	sig, err := k.sign(msg)
+	if err != nil {
+		panic(err)
+	}
+	return sig
+}
+
+// verifySig reports whether sig is a valid composite signature (7.4).
+func verifySig(pk, msg, sig []byte) bool { return compositeVerify(pk, msg, sig) == "" }
 
 // compositeVerify is the verifier of PROTOCOL.md 7.4. It returns "" or the
 // error code of the first step that fails.
@@ -199,7 +216,6 @@ func buildComposite() (*compositeJ, error) {
 	}
 	mSig, eSig := sig[:mldsaSigLen], sig[mldsaSigLen:]
 	mPk, ePk := pk[:mldsaPkLen], pk[mldsaPkLen:]
-	cat := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 	edOver := func(m []byte) []byte { return ed25519.Sign(k1.ed, m) }
 	mldsaOver := func(m []byte, ctx string) ([]byte, error) { return k1.mldsaSign(m, ctx) }
 	otherMsg := flipBit(msg, 0)

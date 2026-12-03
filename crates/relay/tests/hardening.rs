@@ -9,18 +9,19 @@ mod common;
 
 use common::{Fx, error_code, s};
 use rusqlite::Connection;
+use snailfish_protocol::composite::SecretKey;
 use snailfish_protocol::encoding::{encode_b64, encode_id};
 use snailfish_protocol::envelope::Envelope;
 use snailfish_protocol::records::{Author, Body, Position, parse_payload};
-use snailfish_protocol::sig::SecretKey;
 use snailfish_protocol::space::check_genesis;
 use snailfish_protocol::wire::{self, AppendResult};
 use snailfish_protocol::write;
 use snailfish_relay::core::{Relay, Response, system_time};
 
-/// The genesis envelope of `http.json` with write level `level`, signed by
-/// the recovery key R1 of `protocol.json`.
-fn genesis_at_level(fx: &Fx, level: u64) -> Envelope {
+/// The genesis envelope of `http.json` with write level `level` and the
+/// first device at `device_level`, signed by the recovery key R1 of
+/// `protocol.json`.
+fn genesis_at_level(fx: &Fx, level: u64, device_level: u64) -> Envelope {
     let old = Envelope::parse(s(&fx.h["space"]["genesis"]).as_bytes()).unwrap();
     let r = parse_payload(&old.payload_type, &old.payload).unwrap();
     let Body::Genesis {
@@ -34,6 +35,9 @@ fn genesis_at_level(fx: &Fx, level: u64) -> Envelope {
     else {
         panic!("entry 1 is a genesis record");
     };
+    let mut device = device.clone();
+    device.level = device_level;
+    let device = &device;
     let payload = write::genesis(
         &r.log,
         &r.author,
@@ -47,13 +51,17 @@ fn genesis_at_level(fx: &Fx, level: u64) -> Envelope {
             keys,
         },
     );
-    let seed: [u8; 32] = hex::decode(s(
+    let seed: [u8; 64] = hex::decode(s(
         &common::load("protocol.json")["recovery"][0]["sign_seed"],
     ))
     .unwrap()
     .try_into()
     .unwrap();
-    let sig = SecretKey::from_seed(&seed).sign_record(&old.payload_type, &payload);
+    let sig = Box::new(
+        SecretKey::from_bytes(&seed)
+            .sign_record(&old.payload_type, &payload)
+            .unwrap(),
+    );
     Envelope {
         payload_type: old.payload_type,
         payload,
@@ -73,7 +81,7 @@ fn grant_b(fx: &Fx, level: u64, base: Position) -> String {
     device.level = level;
     let (ka, a, a_text) = fx.key("A");
     let payload = write::grant(&r.log, &Author::Device(a), &base, &device, &keys[0]);
-    let sig = ka.sign_record(&old.payload_type, &payload);
+    let sig = Box::new(ka.sign_record(&old.payload_type, &payload).unwrap());
     Envelope {
         payload_type: old.payload_type,
         payload,
@@ -105,15 +113,8 @@ fn space_conn(fx: &Fx) -> Connection {
 /// than the record names.
 #[test]
 fn write_level_is_stored_and_refuses_a_lower_device_level() {
-    let mut fx = Fx::new();
-    // D5: a synthetic level 2 with the types of level 1.
-    fx.reopen_with(|c| {
-        c.levels = snailfish_protocol::space::Levels {
-            max: 2,
-            retired: &[],
-        };
-    });
-    let genesis = genesis_at_level(&fx, 2);
+    let fx = Fx::new();
+    let genesis = genesis_at_level(&fx, 2, 2);
     let acc = check_genesis(&genesis, &fx.log_id(), None).unwrap();
     assert_eq!(put_genesis(&fx, &genesis).status, 201);
     let level: i64 = space_conn(&fx)
@@ -136,12 +137,12 @@ fn write_level_is_stored_and_refuses_a_lower_device_level() {
     );
 }
 
-/// A `snailfish.device.v1` or `snailfish.level.v1` record by device `by`
+/// A `snailfish.device.v2` or `snailfish.level.v2` record by device `by`
 /// on `base`.
 fn level_record(fx: &Fx, by: &str, ptype: &str, base: &Position, level: u64) -> String {
     let (k, id, id_text) = fx.key(by);
     let payload = write::level(&fx.log_id(), &id, base, level);
-    let sig = k.sign_record(ptype, &payload);
+    let sig = Box::new(k.sign_record(ptype, &payload).unwrap());
     Envelope {
         payload_type: ptype.to_owned(),
         payload,
@@ -159,14 +160,16 @@ fn level_record(fx: &Fx, by: &str, ptype: &str, base: &Position, level: u64) -> 
 #[test]
 fn level_raise_is_stored_between_requests() {
     let mut fx = Fx::new();
-    // D5: a synthetic level 2 with the types of level 1.
+    // D5: a synthetic level 3 with the types of level 2. Device A starts
+    // at level 3.
     fx.reopen_with(|c| {
         c.levels = snailfish_protocol::space::Levels {
-            max: 2,
+            min: 2,
+            max: 3,
             retired: &[],
         };
     });
-    let genesis = genesis_at_level(&fx, 1);
+    let genesis = genesis_at_level(&fx, 2, 3);
     let acc = check_genesis(&genesis, &fx.log_id(), None).unwrap();
     assert_eq!(put_genesis(&fx, &genesis).status, 201);
     let at = |h: wire::Head| Position {
@@ -175,7 +178,7 @@ fn level_raise_is_stored_between_requests() {
     };
     let grant = grant_b(
         &fx,
-        1,
+        2,
         Position {
             position: 1,
             digest: acc.digest,
@@ -183,18 +186,18 @@ fn level_raise_is_stored_between_requests() {
     );
     let (_, got, head) = fx.append(fx.tenant(), "A", &[grant]);
     assert_eq!(got, [AppendResult::Stored(2)]);
-    let early = level_record(&fx, "A", "snailfish.level.v1", &at(head), 2);
+    let early = level_record(&fx, "A", "snailfish.level.v2", &at(head), 3);
     assert_eq!(
         fx.append(fx.tenant(), "A", &[early]).1,
         [AppendResult::Refused("invalid_record".into())]
     );
-    let device = level_record(&fx, "B", "snailfish.device.v1", &at(head), 2);
+    let device = level_record(&fx, "B", "snailfish.device.v2", &at(head), 3);
     let (_, got, head) = fx.append(fx.tenant(), "B", &[device]);
     assert_eq!(got, [AppendResult::Stored(3)]);
-    let raise = level_record(&fx, "A", "snailfish.level.v1", &at(head), 2);
+    let raise = level_record(&fx, "A", "snailfish.level.v2", &at(head), 3);
     let (_, got, head) = fx.append(fx.tenant(), "A", &[raise]);
     assert_eq!(got, [AppendResult::Stored(4)]);
-    let again = level_record(&fx, "A", "snailfish.level.v1", &at(head), 2);
+    let again = level_record(&fx, "A", "snailfish.level.v2", &at(head), 3);
     assert_eq!(
         fx.append(fx.tenant(), "A", &[again]).1,
         [AppendResult::Refused("invalid_record".into())]

@@ -57,16 +57,36 @@ def test_enqueue_without_an_app_key_is_invalid(tmp_path: Path) -> None:
         engine.enqueue_many([row])
 
 
-def test_info_with_old_levels_is_relay_too_old(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("levels", "status"),
+    [
+        # A relay of release 0.2 (PROTOCOL.md 10.4).
+        (b"[1]", sf.Status.RELAY_TOO_OLD()),
+        # A relay with only higher levels: the app needs an update.
+        (b"[3]", sf.Status.UPDATE_REQUIRED()),
+    ],
+)
+def test_info_without_the_engine_level_names_the_update(
+    tmp_path: Path, levels: bytes, status: sf.Status
+) -> None:
     keys = sf.new_device_keys()
     engine = sf.Engine.open(str(tmp_path), space(LOG), stored(keys, LOG))
     sync = engine.start_sync()
     req = sync.next_request()
     assert req is not None
     assert (req.method, req.url) == ("GET", "https://r.example/v1/info")
-    sync.handle_response(200, [], b'{"levels":[0],"limits":{}}')
+    sync.handle_response(200, [], b'{"levels":' + levels + b',"limits":{}}')
     assert sync.next_request() is None
-    assert engine.status() == sf.Status.RELAY_TOO_OLD()
+    assert engine.status() == status
+
+
+def test_release_0_2_key_item_is_recreate_required(tmp_path: Path) -> None:
+    """A 96-byte item of release 0.2 (a 32-byte Ed25519 seed) crosses the
+    binding as its own error, so the app can reset the space ([FRK-6])."""
+    s = MemStore()
+    s.items[LOG] = bytes(96)
+    with pytest.raises(sf.SnailfishError.RecreateRequired, match="key store item"):
+        sf.Engine.open(str(tmp_path), space(LOG), s)
 
 
 def test_short_key_item_is_a_key_store_error(tmp_path: Path) -> None:

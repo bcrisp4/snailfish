@@ -766,7 +766,7 @@ pub fn parse_repair_finished(body: &[u8]) -> Result<Head, WireError> {
 /// A deletion request body (`PROTOCOL.md` 10.12).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteBody {
-    /// The `snailfish.delete.v1` statement. `Err` holds the reason if it
+    /// The `snailfish.delete.v2` statement. `Err` holds the reason if it
     /// breaks section 4: the relay answers `invalid_record` (10.12 step 4).
     pub statement: AppendItem,
     /// The setup token of a deletion by the recovery key.
@@ -874,7 +874,7 @@ pub fn import_start_body(
     Ok(format!(
         "{{\"setup\":\"{}\",\"device\":{{\"sign\":\"{}\",\"seal\":\"{}\"}},\"entries\":[{}]}}",
         crate::setup::token_text(crate::setup::TokenKind::Setup, setup),
-        encode_b64(&device.sign),
+        encode_b64(&device.sign[..]),
         encode_b64(device.seal.as_slice()),
         entry_list(entries)?
     )
@@ -1004,9 +1004,9 @@ mod tests {
 
     fn env_json() -> String {
         Envelope {
-            payload_type: "snailfish.change.v1".into(),
+            payload_type: "snailfish.change.v2".into(),
             payload: b"{}".to_vec(),
-            sig: [5; 64],
+            sig: Box::new([5; crate::composite::SIG_LEN]),
         }
         .to_json("d_x")
     }
@@ -1060,7 +1060,7 @@ mod tests {
             digest: [1; 32],
         };
         let stub = Stub {
-            payload_type: "snailfish.change.v1".into(),
+            payload_type: "snailfish.change.v2".into(),
             change_id: Some("c_00".into()),
             hash: [2; 32],
         };
@@ -1088,7 +1088,7 @@ mod tests {
         assert!(fetch_response(&[(1, "{".to_owned().into())], &h, false, false).is_err());
 
         let stub = format!(
-            r#"{{"entries":[{{"position":1,"stub":{{"type":"snailfish.change.v1","change_id":"c_00","hash":"{}"}}}}],"head":{{"position":1,"digest":"{}"}},"has_more":false}}"#,
+            r#"{{"entries":[{{"position":1,"stub":{{"type":"snailfish.change.v2","change_id":"c_00","hash":"{}"}}}}],"head":{{"position":1,"digest":"{}"}},"has_more":false}}"#,
             encode_b64(&[2; 32]),
             encode_b64(&[1; 32])
         );
@@ -1216,7 +1216,7 @@ mod tests {
         .unwrap();
         assert!(matches!(p.entries[0], (2, RepairItem::Invalid(_))));
         let stub =
-            format!(r#"{{"position":2,"stub":{{"type":"snailfish.change.v1","hash":"{d}"}}}}"#);
+            format!(r#"{{"position":2,"stub":{{"type":"snailfish.change.v2","hash":"{d}"}}}}"#);
         let p = parse_repair_start(body(&stub).as_bytes(), 8).unwrap();
         assert!(matches!(p.entries[0], (2, RepairItem::Stub(_))));
         assert!(parse_repair_start(body("").as_bytes(), 8).is_err());

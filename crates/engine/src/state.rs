@@ -82,7 +82,7 @@ pub(crate) fn open(
 
 /// The schema steps. Step `i` moves a state file from version `i` to
 /// version `i + 1` in one transaction ([VER-15]).
-pub(crate) const MIGRATIONS: [&str; 7] = [
+pub(crate) const MIGRATIONS: [&str; 8] = [
     "BEGIN IMMEDIATE;
      CREATE TABLE relay_info (id INTEGER PRIMARY KEY CHECK (id = 1), body BLOB NOT NULL);
      PRAGMA user_version = 1;
@@ -199,6 +199,12 @@ pub(crate) const MIGRATIONS: [&str; 7] = [
      ALTER TABLE meta ADD COLUMN stubbed INTEGER NOT NULL DEFAULT 0;
      PRAGMA user_version = 7;
      COMMIT;",
+    // Release 0.3, protocol level 2: no schema change. The version marks a
+    // file with composite keys, so that `refuse_newer` can refuse a file of
+    // release 0.2.
+    "BEGIN IMMEDIATE;
+     PRAGMA user_version = 8;
+     COMMIT;",
 ];
 
 fn migrate(db: &Connection) -> Result<(), EngineError> {
@@ -207,7 +213,7 @@ fn migrate(db: &Connection) -> Result<(), EngineError> {
     for step in MIGRATIONS.iter().skip(found) {
         db.execute_batch(step)?;
     }
-    const { assert!(SCHEMA_VERSION == 7) };
+    const { assert!(SCHEMA_VERSION == 8) };
     Ok(())
 }
 
@@ -260,10 +266,15 @@ fn sign_change(
     epoch: u64,
     change_id: &[u8; 16],
     ciphertext: &[u8],
-) -> String {
+) -> Result<String, EngineError> {
     let payload = write::change(&e.log_id, &e.device_id, base, epoch, change_id, ciphertext);
-    let sig = e.sign.sign_record("snailfish.change.v1", &payload);
-    envelope::write_json("snailfish.change.v1", &payload, &sig, &e.device())
+    let sig = e.sign.sign_record("snailfish.change.v2", &payload)?;
+    Ok(envelope::write_json(
+        "snailfish.change.v2",
+        &payload,
+        &sig,
+        &e.device(),
+    ))
 }
 
 impl Engine {
@@ -298,7 +309,9 @@ pub(crate) fn enqueue(e: &mut Engine, rows: &[OutboxRow]) -> Result<EnqueueResul
     for (cid, r) in &parsed {
         let aad = keys::change_aad(&log_id, epoch, cid, &device);
         let ct = keys::encrypt(&app_key, &aad, &r.change_bytes).map_err(|_| EngineError::Random)?;
-        let env = (base.position >= 1).then(|| sign_change(e, &base, epoch, cid, &ct));
+        let env = (base.position >= 1)
+            .then(|| sign_change(e, &base, epoch, cid, &ct))
+            .transpose()?;
         prepared.push((*cid, content_hash(&r.change_bytes), ct, env));
     }
     let tx = Transaction::new_unchecked(&e.db, TransactionBehavior::Immediate)?;
@@ -393,7 +406,7 @@ pub(crate) fn pending(e: &mut Engine, max: usize) -> Result<Vec<Pending>, Engine
                     "a change needs a verified log before the push".into(),
                 ));
             }
-            let env = sign_change(e, &base, 1, &cid, &ct);
+            let env = sign_change(e, &base, 1, &cid, &ct)?;
             tx.execute(
                 "UPDATE outbox SET envelope = ?1 WHERE seq = ?2",
                 params![env, seq],
@@ -458,7 +471,7 @@ fn reencrypt_stale(e: &Engine) -> Result<(), EngineError> {
             .ok_or_else(|| EngineError::Storage("an outbox change does not decrypt".into()))?;
         let aad = keys::change_aad(&e.log_id, epoch, &cid, &e.device_id);
         let ct = keys::encrypt(&key, &aad, &plain).map_err(|_| EngineError::Random)?;
-        let env = sign_change(e, &base, epoch, &cid, &ct);
+        let env = sign_change(e, &base, epoch, &cid, &ct)?;
         e.db.execute(
             "UPDATE outbox SET ciphertext = ?1, envelope = ?2, state = ?3 WHERE seq = ?4",
             params![ct, env, PENDING, seq],
@@ -480,7 +493,7 @@ pub(crate) fn stale_epoch(db: &Connection, change_id: &[u8; 16]) -> Result<(), E
 /// record, because each epoch record carries the next epoch ([LOG-8]).
 pub(crate) fn current_epoch(db: &Connection) -> Result<u64, EngineError> {
     let n: i64 = db.query_row(
-        "SELECT count(*) FROM log WHERE payload_type = 'snailfish.epoch.v1'",
+        "SELECT count(*) FROM log WHERE payload_type = 'snailfish.epoch.v2'",
         [],
         |r| r.get(0),
     )?;
@@ -532,7 +545,7 @@ pub(crate) fn open_epoch_key(
     }
     let rows: Vec<String> = {
         let mut st = db.prepare(
-            "SELECT envelope FROM log WHERE payload_type = 'snailfish.epoch.v1' ORDER BY position",
+            "SELECT envelope FROM log WHERE payload_type = 'snailfish.epoch.v2' ORDER BY position",
         )?;
         st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
     };
@@ -756,7 +769,7 @@ impl SpaceView for DbSpace<'_> {
     fn digest_at(&self, position: u64) -> Option<Hash32> {
         digest_at(self.tx, &self.log_id, position).ok().flatten()
     }
-    fn device_key(&self, id: &Hash32) -> Option<[u8; 32]> {
+    fn device_key(&self, id: &Hash32) -> Option<Box<snailfish_protocol::composite::PkBytes>> {
         self.state.device_key(id)
     }
     fn active_devices(&self) -> Vec<Hash32> {
@@ -768,7 +781,7 @@ impl SpaceView for DbSpace<'_> {
     fn device_level(&self, id: &Hash32) -> Option<u64> {
         self.state.device_levels.get(id).copied()
     }
-    fn recovery_key(&self, id: &Hash32) -> Option<[u8; 32]> {
+    fn recovery_key(&self, id: &Hash32) -> Option<Box<snailfish_protocol::composite::PkBytes>> {
         self.state.recovery_key(id)
     }
     fn recovery_known(&self, id: &Hash32) -> bool {
@@ -796,7 +809,7 @@ impl SpaceView for DbSpace<'_> {
         let p = i64::try_from(position).ok()?;
         self.tx
             .query_row(
-                "SELECT record_hash FROM log WHERE position = ?1 AND payload_type = 'snailfish.snapshot.v1'",
+                "SELECT record_hash FROM log WHERE position = ?1 AND payload_type = 'snailfish.snapshot.v2'",
                 [p],
                 |r| r.get::<_, Vec<u8>>(0),
             )
@@ -881,7 +894,7 @@ pub(crate) fn store_entry(
             content.map(|c| c.to_vec()),
         ],
     )?;
-    if let Some((id, key)) = a.new_device {
+    if let Some((id, key)) = &a.new_device {
         tx.execute(
             "INSERT INTO devices (id, sign) VALUES (?1, ?2)",
             params![&id[..], &key[..]],
@@ -1297,7 +1310,7 @@ pub(crate) fn activation(
 ) -> Result<Option<(u64, String)>, EngineError> {
     let mut st = db.prepare(
         "SELECT position, envelope FROM log
-         WHERE payload_type IN ('snailfish.genesis.v1', 'snailfish.grant.v1') ORDER BY position",
+         WHERE payload_type IN ('snailfish.genesis.v2', 'snailfish.grant.v2') ORDER BY position",
     )?;
     let rows: Vec<(i64, String)> = st
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?

@@ -397,7 +397,7 @@ impl Sync {
                 path: &path,
                 query: &query,
             };
-            for (name, value) in request::sign(key, &t, &body, &p).pairs() {
+            for (name, value) in request::sign(key, &t, &body, &p)?.pairs() {
                 headers.push(Header {
                     name: name.into(),
                     value: value.into(),
@@ -585,13 +585,17 @@ impl Sync {
 
     fn info(&mut self, engine: &mut Engine, body: &[u8]) -> Result<(), Answer> {
         // Only a readable answer with a `levels` list can show that the
-        // relay is too old. Every other answer is a fault that can pass.
-        // [VER-11]: read `levels` before the limits, so a relay of another
-        // version with a readable `levels` list but other limits can still
-        // give `relay too old`.
+        // relay is too old or too new. Every other answer is a fault that
+        // can pass. [VER-11]: read `levels` before the limits, so a relay of
+        // another version with a readable `levels` list but other limits can
+        // still name the side that needs the update (`PROTOCOL.md` 10.4).
         let levels = wire::parse_levels(body).map_err(|_| Answer::Unreadable)?;
         if !levels.contains(&MAX_LEVEL) {
-            engine.status = Status::RelayTooOld;
+            engine.status = if !levels.is_empty() && levels.iter().all(|l| *l > MAX_LEVEL) {
+                Status::UpdateRequired
+            } else {
+                Status::RelayTooOld
+            };
             self.phase = Phase::Done;
             return Ok(());
         }

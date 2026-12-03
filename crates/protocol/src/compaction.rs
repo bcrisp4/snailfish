@@ -138,8 +138,8 @@ pub fn replay_sql() -> String {
         .iter()
         .map(|t| format!("'{t}'"))
         .collect();
-    list.push("'snailfish.snapshot.v1'".into());
-    list.push("'snailfish.accept.v1'".into());
+    list.push("'snailfish.snapshot.v2'".into());
+    list.push("'snailfish.accept.v2'".into());
     format!("payload_type IN ({})", list.join(", "))
 }
 
@@ -501,7 +501,7 @@ mod tests {
         for t in crate::records::RECORD_TYPES {
             assert_eq!(
                 sql.contains(&format!("'{t}'")),
-                t != "snailfish.change.v1",
+                t != "snailfish.change.v2",
                 "{t}"
             );
         }

@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 
+use snailfish_protocol::composite::SecretKey;
 use snailfish_protocol::delete::{DELETE_TYPE, MAX_WINDOW};
 use snailfish_protocol::encoding::{Hash32, decode_id, encode_id};
 use snailfish_protocol::envelope::{self, Envelope};
@@ -13,7 +14,6 @@ use snailfish_protocol::keys;
 use snailfish_protocol::records::{Author, Keys, parse_payload};
 use snailfish_protocol::request::{self, Params, Target};
 use snailfish_protocol::setup;
-use snailfish_protocol::sig::SecretKey;
 use snailfish_protocol::wire::{self, Head, Limits, OutEntry, RepairFinish, RepairItem};
 use snailfish_protocol::write;
 
@@ -73,7 +73,7 @@ fn signed(
         query: "",
     };
     let mut headers = json_headers(&body);
-    for (name, value) in request::sign(s.key, &t, &body, &p).pairs() {
+    for (name, value) in request::sign(s.key, &t, &body, &p)?.pairs() {
         headers.push(Header {
             name: name.into(),
             value: value.into(),
@@ -128,7 +128,7 @@ impl Engine {
             &self.base()?,
             now.saturating_add(MAX_WINDOW / 2),
         );
-        let sig = self.sign.sign_record(DELETE_TYPE, &p);
+        let sig = self.sign.sign_record(DELETE_TYPE, &p)?;
         let stmt = envelope::write_json(DELETE_TYPE, &p, &sig, &encode_id("d_", &self.device_id));
         let path = format!("/v1/t/{}/s/{}/delete", self.space.tenant, self.space.log_id);
         signed(
@@ -180,7 +180,7 @@ impl Engine {
         let (position, digest) = state::head(&self.db, &self.log_id)?;
         let entries = state::log_range(&self.db, 1, position)?;
         let device = Keys {
-            sign: self.sign.public(),
+            sign: Box::new(self.sign.public()),
             seal: Box::new(keys::seal_public(&self.seal_seed)),
         };
         Import::new(
@@ -224,7 +224,7 @@ impl Engine {
         }
         let mut st = old.db.prepare(
             "SELECT change_id, envelope FROM log
-             WHERE payload_type = 'snailfish.change.v1' AND envelope != '' ORDER BY position",
+             WHERE payload_type = 'snailfish.change.v2' AND envelope != '' ORDER BY position",
         )?;
         let mut q = st.query([])?;
         let mut out = Vec::new();
@@ -301,9 +301,9 @@ pub fn import_file(
             RepairItem::Invalid(e) => Err(EngineError::Invalid(format!("export file: {e}"))),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let sign = SecretKey::from_seed(&keys_in.sign_seed);
+    let sign = SecretKey::from_bytes(&keys_in.sign_seed);
     let device = Keys {
-        sign: sign.public(),
+        sign: Box::new(sign.public()),
         seal: Box::new(keys::seal_public(&keys_in.seal_seed)),
     };
     Import::new(
