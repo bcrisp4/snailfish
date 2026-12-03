@@ -35,7 +35,7 @@ if [ "$status" != healthy ]; then
   docker logs "$name"
   echo "FAIL: health status is '$status' after 60 s"; exit 1
 fi
-curl -fsS http://127.0.0.1:8080/v1/info | jq -e '.levels == [1]' >/dev/null
+curl -fsS http://127.0.0.1:8080/v1/info | jq -e '.levels == [2]' >/dev/null
 docker stop -t 10 "$name" >/dev/null
 code=$(docker inspect -f '{{.State.ExitCode}}' "$name")
 if [ "$code" != 0 ]; then
