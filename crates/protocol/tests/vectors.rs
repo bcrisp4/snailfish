@@ -3,8 +3,8 @@
 //! The Go generator in `tools/vectorgen` makes `protocol.json`,
 //! `strict-json.json` and `recovery-key.json` from `PROTOCOL.md` alone, so
 //! these tests compare this crate with a second implementation. The files in
-//! `vectors/third_party/` come from C2SP CCTV, RFC 9180 and
-//! `draft-ietf-hpke-pq`.
+//! `vectors/third_party/` come from C2SP CCTV, RFC 9180,
+//! `draft-ietf-hpke-pq` and NIST ACVP.
 #![cfg(test)]
 
 use std::collections::BTreeMap;
@@ -21,7 +21,7 @@ use snailfish_protocol::keys::{
     recovery_id, seal_key_set_with_randomness, seal_public, snapshot_aad,
 };
 use snailfish_protocol::records::{self, Author, Body, Record, Statement};
-use snailfish_protocol::{recovery, sig};
+use snailfish_protocol::{composite, recovery, sig};
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -453,6 +453,183 @@ fn cctv_ed25519() {
         accepted += usize::from(ok);
     }
     assert!(accepted > 0);
+}
+
+/// `PROTOCOL.md` 7.4 ([WIR-10]) against Go `crypto/mldsa` and
+/// `crypto/ed25519`: each key comes from its seeds, each deterministic
+/// signature has the same bytes, and each invalid case fails at the step that
+/// Go reports.
+#[test]
+fn composite_signatures() {
+    let v = load("composite.json");
+    assert_eq!(s(&v["label"]).as_bytes(), composite::LABEL);
+    let mut keys = BTreeMap::new();
+    for k in v["keys"].as_array().unwrap() {
+        let sk = composite::SecretKey::from_seeds(&hex32(&k["mldsa_seed"]), &hex32(&k["ed_seed"]));
+        let mut both = [0u8; composite::SK_LEN];
+        both[..32].copy_from_slice(&hex(&k["mldsa_seed"]));
+        both[32..].copy_from_slice(&hex(&k["ed_seed"]));
+        assert_eq!(
+            composite::SecretKey::from_bytes(&both).public(),
+            sk.public()
+        );
+        assert_eq!(
+            sk.public().to_vec(),
+            hex(&k["sign_pk"]),
+            "key {}",
+            k["name"]
+        );
+        keys.insert(s(&k["name"]).to_owned(), sk);
+    }
+    let valid = v["valid"].as_array().unwrap();
+    assert!(valid.len() >= 3);
+    for c in valid {
+        let sk = &keys[s(&c["key"])];
+        let msg = hex(&c["msg"]);
+        let sig = hex(&c["sig"]);
+        assert_eq!(
+            sk.sign_deterministic(&msg).unwrap().to_vec(),
+            sig,
+            "case {}",
+            c["name"]
+        );
+        assert_eq!(
+            composite::verify(&sk.public(), &msg, &sig),
+            Ok(()),
+            "case {}",
+            c["name"]
+        );
+        let hedged = sk.sign(&msg).unwrap();
+        assert_eq!(
+            composite::verify(&sk.public(), &msg, &hedged),
+            Ok(()),
+            "case {}",
+            c["name"]
+        );
+    }
+    let invalid = v["invalid"].as_array().unwrap();
+    assert!(invalid.len() >= 20);
+    for c in invalid {
+        let got = composite::verify(&hex(&c["sign_pk"]), &hex(&c["msg"]), &hex(&c["sig"]));
+        let code = match got {
+            Ok(()) => "",
+            Err(composite::CompositeError::BadLength) => "length",
+            Err(composite::CompositeError::BadKey(_)) => "key",
+            Err(composite::CompositeError::BadSignature) => "signature",
+        };
+        assert_eq!(code, s(&c["error"]), "case {}", c["name"]);
+    }
+}
+
+/// The groups of an ACVP file of `acvp-mldsa65.json`, each with its tests.
+fn acvp_groups<'a>(v: &'a Value, mode: &str) -> Vec<&'a Value> {
+    let groups: Vec<&Value> = v[mode]["testGroups"].as_array().unwrap().iter().collect();
+    for g in &groups {
+        assert_eq!(s(&g["parameterSet"]), "ML-DSA-65");
+    }
+    groups
+}
+
+/// NIST ACVP ML-DSA-65 key generation (FIPS 204 Algorithm 6): the public key
+/// from each seed.
+#[test]
+fn acvp_mldsa65_keygen() {
+    let v = load("third_party/acvp-mldsa65.json");
+    let mut n = 0;
+    for g in acvp_groups(&v, "keyGen") {
+        for t in g["tests"].as_array().unwrap() {
+            let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&hex32(&t["seed"]).into());
+            let pk = sk.expanded_key().verifying_key().encode();
+            assert_eq!(pk.as_slice(), hex(&t["pk"]), "tcId {}", t["tcId"]);
+            n += 1;
+        }
+    }
+    assert_eq!(n, 25);
+}
+
+/// NIST ACVP ML-DSA-65 signature generation: pure ML-DSA with a context
+/// (FIPS 204 Algorithm 2) and the internal interface (Algorithm 7), each in
+/// the deterministic and the hedged mode.
+#[test]
+fn acvp_mldsa65_siggen() {
+    let v = load("third_party/acvp-mldsa65.json");
+    let mut n = 0;
+    for g in acvp_groups(&v, "sigGen") {
+        let external = s(&g["signatureInterface"]) == "external";
+        let deterministic = g["deterministic"].as_bool().unwrap();
+        for t in g["tests"].as_array().unwrap() {
+            let sk_bytes = hex(&t["sk"]);
+            // ACVP gives only the expanded key (skEncode), not the seed.
+            #[allow(deprecated)]
+            let sk = ml_dsa::ExpandedSigningKey::<ml_dsa::MlDsa65>::from_expanded(
+                sk_bytes.as_slice().try_into().unwrap(),
+            );
+            let msg = hex(&t["message"]);
+            let rnd: [u8; 32] = if deterministic {
+                [0; 32]
+            } else {
+                hex32(&t["rnd"])
+            };
+            let sig = if external {
+                let ctx = hex(&t["context"]);
+                let ctx_len = [0, u8::try_from(ctx.len()).unwrap()];
+                sk.sign_internal(&[&ctx_len, &ctx, &msg], &rnd.into())
+            } else {
+                sk.sign_internal(&[&msg], &rnd.into())
+            };
+            assert_eq!(
+                sig.encode().as_slice(),
+                hex(&t["signature"]),
+                "tcId {}",
+                t["tcId"]
+            );
+            if external && deterministic {
+                let ctx = hex(&t["context"]);
+                let det = sk.sign_deterministic(&msg, &ctx).unwrap();
+                assert_eq!(
+                    det.encode().as_slice(),
+                    hex(&t["signature"]),
+                    "tcId {}",
+                    t["tcId"]
+                );
+            }
+            n += 1;
+        }
+    }
+    assert_eq!(n, 60);
+}
+
+/// NIST ACVP ML-DSA-65 signature verification (FIPS 204 Algorithms 3 and
+/// 8), with valid and invalid signatures.
+#[test]
+fn acvp_mldsa65_sigver() {
+    let v = load("third_party/acvp-mldsa65.json");
+    let (mut n, mut passed) = (0, 0);
+    for g in acvp_groups(&v, "sigVer") {
+        let external = s(&g["signatureInterface"]) == "external";
+        for t in g["tests"].as_array().unwrap() {
+            let pk_bytes = hex(&t["pk"]);
+            let pk = ml_dsa::VerifyingKey::<ml_dsa::MlDsa65>::decode(
+                pk_bytes.as_slice().try_into().unwrap(),
+            );
+            let msg = hex(&t["message"]);
+            let sig_bytes = hex(&t["signature"]);
+            let ok = ml_dsa::Signature::<ml_dsa::MlDsa65>::try_from(sig_bytes.as_slice())
+                .is_ok_and(|sig| {
+                    if external {
+                        pk.verify_with_context(&msg, &hex(&t["context"]), &sig)
+                    } else {
+                        pk.verify_internal(&msg, &sig)
+                    }
+                });
+            let expected = t["testPassed"].as_bool().unwrap();
+            assert_eq!(ok, expected, "tcId {} {}", t["tcId"], t["reason"]);
+            n += 1;
+            passed += usize::from(ok);
+        }
+    }
+    assert_eq!(n, 30);
+    assert!(passed > 0 && passed < n);
 }
 
 /// Replays a fixed byte string as randomness. `hpke` derives an ephemeral key

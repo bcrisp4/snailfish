@@ -7,6 +7,7 @@
 //! gives the exact bytes.
 
 pub mod compaction;
+pub mod composite;
 pub mod delete;
 pub mod encoding;
 pub mod enroll;

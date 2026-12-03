@@ -1,0 +1,2 @@
+(* Variant vMldsaBroken. Run: proverif -lib lib.pvl mldsa_broken.pv *)
+process System(vMldsaBroken)

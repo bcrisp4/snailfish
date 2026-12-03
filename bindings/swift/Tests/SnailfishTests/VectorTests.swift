@@ -204,6 +204,31 @@ final class VectorTests: XCTestCase {
         }
     }
 
+    /// `vectors/composite.json` across the FFI (`PROTOCOL.md` 7.4).
+    func testCompositeSignatures() throws {
+        let v = try dict(loadVector("composite.json"))
+        var keys: [String: Data] = [:]
+        for k in try list(v["keys"]) {
+            let pk = try compositePublicKey(mldsaSeed: hex(k["mldsa_seed"]), edSeed: hex(k["ed_seed"]))
+            XCTAssertEqual(toHex(pk), try str(k["sign_pk"]))
+            keys[try str(k["name"])] = pk
+        }
+        XCTAssertThrowsError(try compositePublicKey(mldsaSeed: Data(count: 31), edSeed: Data(count: 32)))
+        for c in try list(v["valid"]) {
+            let pk = try XCTUnwrap(keys[try str(c["key"])])
+            let name = try str(c["name"])
+            let got = compositeVerify(signPk: pk, msg: try hex(c["msg"]), sig: try hex(c["sig"]))
+            XCTAssertEqual(got, .valid, name)
+        }
+        let want: [String: CompositeCheck] = ["length": .badLength, "key": .badKey, "signature": .badSignature]
+        for c in try list(v["invalid"]) {
+            let name = try str(c["name"])
+            let expected = want[try str(c["error"])]
+            let got = compositeVerify(signPk: try hex(c["sign_pk"]), msg: try hex(c["msg"]), sig: try hex(c["sig"]))
+            XCTAssertEqual(got, expected, name)
+        }
+    }
+
     func testCctvEd25519() throws {
         let vectors = try XCTUnwrap(loadVector("third_party/cctv-ed25519.json") as? [[String: Any]])
         XCTAssertEqual(vectors.count, 914)

@@ -4,6 +4,7 @@
 # `partial` lists cited rules with a part that no model encodes yet.
 
 [partial]
+"WIR-10" = "specs/enrollment, specs/removal and specs/signin check that the composite needs both components, with each component broken in turn. They do not check the byte format, the lengths or the label. The Quint models treat a signature as an abstract value. Rust: crates/protocol/src/composite.rs property tests and Kani harnesses, crates/protocol/tests/vectors.rs composite and ACVP ML-DSA-65 vectors"
 "USR-1" = "specs/signin checks the hash and that only the holder of the token registers a passkey. It does not check one use or the 7 day expiry, because ProVerif has no time and a table row cannot be removed. Rust: crates/relay/tests/user.rs invite tests"
 "USR-4" = "specs/signin checks the PKCE binding. It does not check one use, the 60 second expiry or the redirect URI binding. Rust: crates/relay/tests/user.rs handoff tests"
 "USR-5" = "specs/signin checks the device binding. It does not check the 10 minute expiry. Rust: crates/relay/tests/user.rs handoff tests"

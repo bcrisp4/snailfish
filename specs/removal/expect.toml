@@ -31,3 +31,24 @@
 "==> event(TRotates" = "true"
 "not event(TRotates" = "reachable"
 "not event(SAccepts" = "reachable"
+
+["mldsa_broken.pv"]
+"&& attacker(k" = "true"
+"not attacker(sdata" = "true"
+"==> event(TRotates" = "true"
+"not event(TRotates" = "reachable"
+"not event(SAccepts" = "reachable"
+
+["ed_only.pv"]
+"&& attacker(k" = "true"
+"not attacker(sdata" = "false"
+"==> event(TRotates" = "false"
+"not event(TRotates" = "reachable"
+"not event(SAccepts" = "reachable"
+
+["mldsa_only.pv"]
+"&& attacker(k" = "true"
+"not attacker(sdata" = "false"
+"==> event(TRotates" = "false"
+"not event(TRotates" = "reachable"
+"not event(SAccepts" = "reachable"

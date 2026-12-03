@@ -19,7 +19,8 @@ ProVerif checks the symbolic security of user sign-in and the native setup hando
 4. The redirect is public, because another app can claim the same URL scheme. The app reads a code that the attacker can replace.
 5. The app exchanges the code and the verifier in a request that its device key signs. The relay binds the setup token to the device key and the user. [USR-5]
 6. The app can leak its setup token. It creates a space with the token in a request that its device key signs. The relay checks the device and the tenant of the token. [USR-6]
-7. A recovery key signs a deletion or an import finish with a setup token of any device of the tenant (PROTOCOL.md 10.12, 10.13). The relay checks the tenant of the token only. [LOG-13]
+7. A device key or a recovery key signs a request body, for example the genesis record of a new space. The app publishes each public key, because the space log holds it.
+8. A recovery key signs a deletion or an import finish with a setup token of any device of the tenant (PROTOCOL.md 10.12, 10.13). The relay checks the tenant of the token only. [LOG-13]
 
 ## Attacker model
 
@@ -27,7 +28,9 @@ ProVerif checks the symbolic security of user sign-in and the native setup hando
 - TLS is a server-authenticated channel: a client encrypts its request and a fresh reply key to the relay key. The attacker can open such a channel too.
 - The attacker holds its own user account on the same relay, with its own passkeys and devices.
 - The user approves only a request that the own app starts. A phishing page that asks the user to approve the request of another app is outside the model.
-- Ed25519, the passkey signature and SHA-256 are ideal.
+- The passkey signature and SHA-256 are ideal. A passkey uses a classical algorithm, and the attacker does not hold a passkey key (docs/designs/pq-signatures.md "Non-goals").
+- Each device key and recovery key signature is the composite of `PROTOCOL.md` 7.4: one ML-DSA-65 signature and one Ed25519 signature over the same message, each an ideal signature. The verifier requires both.
+- The attacker holds the Ed25519 private key of each device key and recovery key. `mldsa_broken.pv` gives it the ML-DSA-65 private keys instead.
 
 ## Queries and results for the design
 
@@ -37,9 +40,11 @@ ProVerif checks the symbolic security of user sign-in and the native setup hando
 | (b) `AppGetsToken(d, ten(u))` needs `Approves(u, ch)` and `AppStarts(d, ch)` | true | An injected code cannot move an app into the tenant of the attacker. |
 | (c) `PasskeyRegistered(u, p)` for an honest `u` needs `UserRegisters(u, p)` | true | Only the holder of the invite token registers a passkey, also with a copy of the relay storage. |
 | (e) `RecoveryUse(ten(u), r)` for an honest `u` needs `Approves(u, ch)` and `AppStarts(d, ch)` | true | A request that a recovery key signs acts in the tenant of an honest user only with a token from a sign-in that this user approved. |
-| Reachability of `TokenIssued`, `SpaceCreated`, `PasskeyRegistered` and `RecoveryUse` for an honest user | reachable (ProVerif prints "is false") | A full honest run exists, so the passes above are not empty. |
+| (f) `PutAccepted(t, d, g)` for the device `d` of an honest app needs `AppPuts(d, t, g)` | true | A space that the relay creates for an honest device holds the genesis record that this app signed. A leaked setup token does not let the attacker choose the content. |
+| (g) `RecoveryAccepted(t, r, b)` for an honest recovery key `r` needs `AppRecovers(r, t, b)` | true | The relay accepts a recovery-key request only with the body that the holder of the key signed. |
+| Reachability of `TokenIssued`, `SpaceCreated`, `PasskeyRegistered` and `RecoveryUse` for an honest user, and of `PutAccepted` and `RecoveryAccepted` for an honest key | reachable (ProVerif prints "is false") | A full honest run exists, so the passes above are not empty. |
 
-Result of `make verify-crypto`: all 40 query results of this directory match `expect.toml`. Each file takes about 0.1 seconds.
+Result of `make verify-crypto`: all 96 query results of this directory match `expect.toml`. Each file takes about 1.5 seconds.
 
 ## Variants
 
@@ -48,10 +53,15 @@ Result of `make verify-crypto`: all 40 query results of this directory match `ex
 | `no_pkce.pv` | The relay does not check the verifier. | The attacker reads the code from the public redirect and exchanges it with its own device key, or injects a code of its own account into the app. | (a), (b) |
 | `unbound_token.pv` | The setup token does not name a device. | The attacker uses a leaked token with its own device key and creates a space in the tenant of the user. | (a) |
 | `no_tenant_check.pv` | Space creation and the recovery-key routes do not check the tenant of the token. | The attacker signs in to its own account, gets a token for its own device and creates a space, or deletes one with a recovery key, in the tenant of another user. | (a), (e) |
+| `mldsa_broken.pv` | None. The attacker holds the ML-DSA-65 keys, not the Ed25519 keys. | No attack. | None |
+| `ed_only.pv` | The relay checks the Ed25519 component only. | The attacker takes a leaked setup token, signs its own genesis record with the Ed25519 key of the device, and the relay creates the space. It signs its own body with the Ed25519 part of a recovery key. | (f), (g) |
+| `mldsa_only.pv` | The relay checks the ML-DSA-65 component only, and the attacker holds the ML-DSA-65 keys. | As `ed_only.pv`, with the ML-DSA-65 keys. | (f), (g) |
 | `plain_invite.pv` | The relay stores the invite token, not its hash. | The attacker reads the token from a copy of the relay storage and registers its own passkey for the user. | (a), (c) |
 
 ## Limits
 
+- A forged passkey assertion is out of scope. It gives a setup token, and a setup token creates a new space only (docs/designs/pq-signatures.md "Security", residual risk).
+- The model checks that the composite needs both components. It does not check the byte encoding or a flaw that breaks both components.
 - The current recovery key of a log is a relay storage rule. The model lets any recovery key sign, so (e) checks the tenant binding of the token only.
 - No time. The 7 day invite expiry, the 60 second code expiry and the 10 minute token expiry are not checked.
 - No one-use rule. A ProVerif table row cannot be removed, so the invite token and the code can be read more than once. Rust tests check one use (`specs/coverage.toml` `partial`).
@@ -75,5 +85,5 @@ The model results do not verify the Rust code. These tests check the same cases 
 ## Run
 
 1. Run `eval $(opam env)` once in the shell.
-2. Run `make verify-crypto` from the repo root. It runs this directory and `specs/enrollment`.
+2. Run `make verify-crypto` from the repo root. It runs this directory, `specs/enrollment` and `specs/removal`.
 3. To run one file: `cd specs/signin` then `proverif -lib lib.pvl signin.pv`.
