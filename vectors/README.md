@@ -9,17 +9,19 @@ The `protocol` crate, the sync engine, the Python binding and the Swift binding 
 | `recovery-key.json` | `tools/vectorgen` (Go) | Valid and invalid recovery key text forms (`PROTOCOL.md` section 9) |
 | `http.json` | `tools/vectorgen` (Go) | Request signatures (`PROTOCOL.md` section 8), append, quota, reserve, fetch, status, repair, enrollment session, space creation and device status results of the HTTP API (section 10), the request checks of blocks, removals and recovery IDs (8.6 steps 5 to 7), the compaction cases of section 14 (snapshot and accept checks, stubs, the snapshot reserve, needed epochs and repair with stubs), and the token texts, sign-in, setup token and webhook rules of section 12 |
 | `enroll.json` | `tools/vectorgen` (Go) | Session codes and payloads, transcripts and confirmations of enrollment (`PROTOCOL.md` sections 6.3 and 11) |
+| `composite.json` | `tools/vectorgen` (Go) | Composite ML-DSA-65 and Ed25519 keys and signatures of `PROTOCOL.md` 7.4: valid cases with deterministic signatures, and one invalid case for each verify step |
 | `third_party/cctv-ed25519.json` | C2SP CCTV, commit `50a8ecf2a220f4c8bdc4f085789b8e85c26829e7`, BSD-3-Clause (`third_party/CCTV-LICENSE`) | The 914 Ed25519 edge-case vectors |
 | `third_party/hpke-rfc9180.json` | `cfrg/draft-irtf-cfrg-hpke` commit `b1f7cb0cdeab6906c61b3d6574e8bdfdbe1cd3fb` | RFC 9180 vector for base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305 |
+| `third_party/acvp-mldsa65.json` | NIST `usnistgov/ACVP-Server` commit `c719d09ba78c58c8a2083f0967c23fafb2e088bc`, the `internalProjection.json` files of `ML-DSA-keyGen-FIPS204`, `ML-DSA-sigGen-FIPS204` and `ML-DSA-sigVer-FIPS204`. A NIST work, not subject to copyright in the United States. | The ML-DSA-65 groups: 25 key generation, 60 signature generation (pure ML-DSA with a context and the internal interface, deterministic and hedged) and 30 signature verification tests. The `preHash` and `externalMu` groups are left out, because Snailfish does not use them. The `source` object names the filter. |
 | `third_party/hpke-pq.json` | `hpkewg/hpke-pq` commit `6433c8fce0b8b749dfc86c1095081a88698ccfab` | `draft-ietf-hpke-pq` vector for MLKEM768-X25519, HKDF-SHA256, ChaCha20Poly1305 |
 
 ## Independence
 
-The Go generator uses the Go standard library (`crypto/ed25519`, `crypto/sha256`, `crypto/hkdf` and `crypto/hpke`), `golang.org/x/crypto/chacha20poly1305` and `filippo.io/edwards25519`. The last one checks that a `sign` key is canonical and not of small order. It does not call Rust. The Rust code therefore checks its output against a second implementation of `PROTOCOL.md`.
+The Go generator uses the Go standard library (`crypto/ed25519`, `crypto/mldsa`, `crypto/sha256`, `crypto/hkdf` and `crypto/hpke`), `golang.org/x/crypto/chacha20poly1305` and `filippo.io/edwards25519`. The last one checks that a `sign` key is canonical and not of small order. It does not call Rust. The Rust code therefore checks its output against a second implementation of `PROTOCOL.md`.
 
 Go `crypto/hpke` takes no fixed ephemeral key, so each run makes new `sealed` bytes. The committed files are the reference. Run the generator only after a format change.
 
-`-out-http <dir>` writes only `http.json`, with the `sealed` values of `protocol.json` in that directory. `-out-enroll <dir>` writes only `enroll.json`. It holds no `sealed` values, so each run writes the same bytes.
+`-out-http <dir>` writes only `http.json`, with the `sealed` values of `protocol.json` in that directory. `-out-enroll <dir>` writes only `enroll.json`, and `-out-composite <dir>` writes only `composite.json`. They hold no `sealed` values, so each run writes the same bytes.
 
 ## Regenerate and check
 
@@ -267,3 +269,21 @@ Byte strings are lowercase hex, unless the field is a code, a payload or envelop
 - `payloads.invalid` breaks one rule each: another first part, another role (`x`, `T`), a relay URL with a path, with only a trailing `/` or with another scheme, three or five parts, two spaces, and a wrong check.
 - `transcripts` holds A and C, A and B, B and A, and a case whose code has three leading zeros.
 - `confirmations` holds two valid cases of the `a-trusted-c-new` transcript, one in another key order. A `6.3` case breaks one payload rule: a missing field, an extra field, an `author` field, a device ID that does not match the keys, a 31-byte nonce, and a session text with uppercase hex or another prefix. An `11.2` case has a valid payload but fails one check of the trusted device: the signature of another key, another payload type, another session, trusted device, device object, trusted nonce or new nonce.
+
+## Format of `composite.json`
+
+All byte strings are lowercase hex.
+
+```text
+{
+  "version": 1,
+  "label": "snailfish.sig.v2",
+  "keys":    [ { "name", "mldsa_seed", "ed_seed", "sign_pk" } ],
+  "valid":   [ { "name", "key": key name, "msg", "sig" } ],
+  "invalid": [ { "name", "sign_pk", "msg", "sig", "error": "length" or "key" or "signature" } ]
+}
+```
+
+- Each `valid` signature is deterministic: ML-DSA-65 with `rnd` of 32 zero bytes (FIPS 204 Algorithm 2). A reader signs `msg` again with the seeds of `key` and compares the bytes. A hedged signature of the reader must also verify.
+- Each `invalid` case breaks one rule of the valid case `pae-message`. `error` is the first step of `PROTOCOL.md` 7.4 that fails.
+- The cases cover wrong key and signature lengths, one component alone, a non-canonical, small-order or invalid Ed25519 key, a bit flip in each component and in the message, a malformed ML-DSA-65 hint, a non-canonical Ed25519 `S`, a component of another key, another message, the label `snailfish.sig.v1`, an empty ML-DSA-65 context, and an Ed25519 signature over the message without the frame.

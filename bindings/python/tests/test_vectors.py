@@ -140,6 +140,33 @@ def test_cctv_ed25519() -> None:
         assert got == expected, t["number"]
 
 
+def test_composite_signatures() -> None:
+    """`vectors/composite.json` across the FFI (`PROTOCOL.md` 7.4)."""
+    v = load("composite.json")
+    keys: dict[str, bytes] = {}
+    for k in v["keys"]:
+        pk = sf.composite_public_key(
+            bytes.fromhex(k["mldsa_seed"]), bytes.fromhex(k["ed_seed"])
+        )
+        assert pk.hex() == k["sign_pk"]
+        keys[k["name"]] = pk
+    with pytest.raises(sf.SnailfishError.Invalid):
+        sf.composite_public_key(bytes(31), bytes(32))
+    for c in v["valid"]:
+        msg, sig = bytes.fromhex(c["msg"]), bytes.fromhex(c["sig"])
+        got = sf.composite_verify(keys[c["key"]], msg, sig)
+        assert got == sf.CompositeCheck.VALID, c["name"]
+    want = {
+        "length": sf.CompositeCheck.BAD_LENGTH,
+        "key": sf.CompositeCheck.BAD_KEY,
+        "signature": sf.CompositeCheck.BAD_SIGNATURE,
+    }
+    for c in v["invalid"]:
+        pk, msg = bytes.fromhex(c["sign_pk"]), bytes.fromhex(c["msg"])
+        got = sf.composite_verify(pk, msg, bytes.fromhex(c["sig"]))
+        assert got == want[c["error"]], c["name"]
+
+
 def test_payload_classes() -> None:
     assert sf.classify("snailfish.change.v1") == sf.PayloadClass.RECORD
     assert sf.classify("snailfish.change.v2") == sf.PayloadClass.UNKNOWN_CONTENT

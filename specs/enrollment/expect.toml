@@ -91,3 +91,36 @@
 "not event(NConfirms" = "reachable"
 "not event(NAccepts" = "reachable"
 "not event(UserConfirms" = "reachable"
+
+["mldsa_broken.pv"]
+"==> inj-event(NConfirms" = "true"
+"==> inj-event(TAppends" = "true"
+"==> event(TSignsCp" = "true"
+"not attacker(appk" = "true"
+"not attacker(ndata" = "true"
+"not event(TAppends" = "reachable"
+"not event(NConfirms" = "reachable"
+"not event(NAccepts" = "reachable"
+"not event(UserConfirms" = "reachable"
+
+["ed_only.pv"]
+"==> inj-event(NConfirms" = "false"
+"==> inj-event(TAppends" = "false"
+"==> event(TSignsCp" = "false"
+"not attacker(appk" = "true"
+"not attacker(ndata" = "false"
+"not event(TAppends" = "reachable"
+"not event(NConfirms" = "reachable"
+"not event(NAccepts" = "reachable"
+"not event(UserConfirms" = "reachable"
+
+["mldsa_only.pv"]
+"==> inj-event(NConfirms" = "false"
+"==> inj-event(TAppends" = "false"
+"==> event(TSignsCp" = "false"
+"not attacker(appk" = "true"
+"not attacker(ndata" = "false"
+"not event(TAppends" = "reachable"
+"not event(NConfirms" = "reachable"
+"not event(NAccepts" = "reachable"
+"not event(UserConfirms" = "reachable"

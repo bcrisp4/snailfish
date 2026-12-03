@@ -20,17 +20,18 @@ func main() {
 	outHTTP := flag.String("out-http", "", "write only http.json to this directory, using the sealed values of protocol.json there")
 	outEnroll := flag.String("out-enroll", "", "write only enroll.json to this directory")
 	outExport := flag.String("out-export", "", "write only export.json to this directory, from protocol.json there")
+	outComposite := flag.String("out-composite", "", "write only composite.json to this directory")
 	check := flag.String("check", "", "check vector files in this directory")
 	openRust := flag.String("open-rust", "", "open key sets that Rust sealed (JSON file)")
 	flag.Parse()
 	n := 0
-	for _, v := range []string{*out, *outHTTP, *outEnroll, *outExport, *check, *openRust} {
+	for _, v := range []string{*out, *outHTTP, *outEnroll, *outExport, *outComposite, *check, *openRust} {
 		if v != "" {
 			n++
 		}
 	}
 	if n != 1 {
-		fmt.Fprintln(os.Stderr, "give exactly one of -out, -out-http, -out-enroll, -out-export, -check, -open-rust")
+		fmt.Fprintln(os.Stderr, "give exactly one of -out, -out-http, -out-enroll, -out-export, -out-composite, -check, -open-rust")
 		os.Exit(2)
 	}
 	var err error
@@ -43,6 +44,8 @@ func main() {
 		err = runOutEnroll(*outEnroll)
 	case *outExport != "":
 		err = runOutExport(*outExport)
+	case *outComposite != "":
+		err = runOutComposite(*outComposite)
 	case *check != "":
 		err = runCheck(*check)
 	default:
@@ -109,7 +112,11 @@ func runOut(dir string) error {
 	if err != nil {
 		return err
 	}
-	for name, v := range map[string]any{"protocol.json": p, "strict-json.json": st, "recovery-key.json": rk, "http.json": h, "enroll.json": en, "export.json": ex} {
+	co, err := buildComposite()
+	if err != nil {
+		return err
+	}
+	for name, v := range map[string]any{"protocol.json": p, "strict-json.json": st, "recovery-key.json": rk, "http.json": h, "enroll.json": en, "export.json": ex, "composite.json": co} {
 		b, err := marshal(v)
 		if err != nil {
 			return err
@@ -164,6 +171,25 @@ func runOutEnroll(dir string) error {
 		return err
 	}
 	path := filepath.Join(dir, "enroll.json")
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("wrote %s (%d bytes)\n", path, len(b))
+	return nil
+}
+
+// runOutComposite writes composite.json only. It holds no sealed values, so
+// each run writes the same bytes.
+func runOutComposite(dir string) error {
+	co, err := buildComposite()
+	if err != nil {
+		return err
+	}
+	b, err := marshal(co)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "composite.json")
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		return err
 	}
@@ -301,6 +327,20 @@ func runCheck(dir string) error {
 	if err := load(filepath.Join(dir, "export.json"), &xf); err != nil {
 		return err
 	}
+	var cf compositeJ
+	if err := load(filepath.Join(dir, "composite.json"), &cf); err != nil {
+		return err
+	}
+	if err := checkComposite(&cf); err != nil {
+		return err
+	}
+	rc, err := buildComposite()
+	if err != nil {
+		return err
+	}
+	if err := compare("composite.json", &cf, rc); err != nil {
+		return err
+	}
 	w, err := newWorld()
 	if err != nil {
 		return err
@@ -357,9 +397,9 @@ func runCheck(dir string) error {
 	if err := checkRecovery(&rk); err != nil {
 		return err
 	}
-	fmt.Printf("OK: %d entries, %d statements, %d key sets opened, %d ciphertexts, %d envelopes, %d strict cases, %d+%d recovery texts, http: %d signed, %d invalid, %d append, %d append_hold, %d fetch, %d status, %d repair, %d enroll; enroll: %d codes, %d+%d typed, %d+%d payloads, %d transcripts, %d confirmations; export: %d cases\n",
+	fmt.Printf("OK: %d entries, %d statements, %d key sets opened, %d ciphertexts, %d envelopes, %d strict cases, %d+%d recovery texts, http: %d signed, %d invalid, %d append, %d append_hold, %d fetch, %d status, %d repair, %d enroll; enroll: %d codes, %d+%d typed, %d+%d payloads, %d transcripts, %d confirmations; export: %d cases; composite: %d+%d cases\n",
 		len(p.Log.Entries), len(p.Statements), len(p.KeySets), len(p.Ciphertexts), len(p.Envelopes), len(st.Cases), len(rk.Valid), len(rk.Invalid), len(hf.Signed), len(hf.Invalid), len(hf.Append), len(hf.AppendHold), len(hf.Fetch), len(hf.Status), len(hf.Repair), len(hf.Enroll),
-		len(ef.Codes), len(ef.Typed.Valid), len(ef.Typed.Invalid), len(ef.Payloads.Valid), len(ef.Payloads.Invalid), len(ef.Transcripts), len(ef.Confirmations), len(xf.Cases))
+		len(ef.Codes), len(ef.Typed.Valid), len(ef.Typed.Invalid), len(ef.Payloads.Valid), len(ef.Payloads.Invalid), len(ef.Transcripts), len(ef.Confirmations), len(xf.Cases), len(cf.Valid), len(cf.Invalid))
 	return nil
 }
 

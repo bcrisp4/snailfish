@@ -4,6 +4,7 @@
 //! run through this module in Rust, in Python and in Swift, so a marshalling
 //! fault in a binding fails its vector tests (DESIGN.md M1).
 
+use snailfish_protocol::composite::{self, CompositeError};
 use snailfish_protocol::encoding::{self, Hash32, decode_id, encode_id};
 use snailfish_protocol::envelope;
 use snailfish_protocol::hash;
@@ -226,6 +227,46 @@ pub fn ed25519_verify(public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool {
         return false;
     };
     sig::PublicKey::from_bytes(&pk).is_ok_and(|k| k.verify_raw(msg, &s).is_ok())
+}
+
+/// The result of the composite verifier: valid, or the first step of
+/// `PROTOCOL.md` 7.4 that fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompositeCheck {
+    /// Both components verify.
+    Valid,
+    /// Step 1: a wrong key or signature length.
+    BadLength,
+    /// Step 2: the Ed25519 key is not a canonical point of large order.
+    BadKey,
+    /// Step 3 or 4: a component signature does not verify.
+    BadSignature,
+}
+
+/// The composite public key `sign_pk` of two 32-byte seeds (`PROTOCOL.md`
+/// 7.4).
+///
+/// # Errors
+///
+/// Refuses a seed that is not 32 bytes.
+pub fn composite_public_key(mldsa_seed: &[u8], ed_seed: &[u8]) -> Result<Vec<u8>, CodecError> {
+    let sk = composite::SecretKey::from_seeds(
+        &arr(mldsa_seed, "mldsa seed")?,
+        &arr(ed_seed, "ed25519 seed")?,
+    );
+    Ok(sk.public().to_vec())
+}
+
+/// Verify a composite signature over raw bytes (`PROTOCOL.md` 7.4,
+/// [WIR-10]). Both components must verify.
+#[must_use]
+pub fn composite_verify(sign_pk: &[u8], msg: &[u8], sig: &[u8]) -> CompositeCheck {
+    match composite::verify(sign_pk, msg, sig) {
+        Ok(()) => CompositeCheck::Valid,
+        Err(CompositeError::BadLength) => CompositeCheck::BadLength,
+        Err(CompositeError::BadKey(_)) => CompositeCheck::BadKey,
+        Err(CompositeError::BadSignature) => CompositeCheck::BadSignature,
+    }
 }
 
 /// Verify a record signature over `PAE(payload_type, payload)` ([WIR-1]).

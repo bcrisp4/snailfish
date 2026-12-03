@@ -21,7 +21,11 @@ ProVerif checks the symbolic security of key rotation after a removal and after 
 ## Attacker model
 
 - Dolev-Yao. The network and the relay are the attacker, for an unbounded number of sessions.
-- X-Wing is an ideal KEM. Ed25519 is an ideal signature. The commitment is a hash with no inverse.
+- X-Wing is an ideal KEM. The commitment is a hash with no inverse.
+- Each signature is the composite of `PROTOCOL.md` 7.4: one ML-DSA-65 signature and one Ed25519 signature over the same message, each an ideal signature. The verifier requires both. The attacker can split a composite key or signature and join components of different keys.
+- The attacker holds the Ed25519 private key of `T` and of the new recovery key R1. `mldsa_broken.pv` gives it the ML-DSA-65 private keys instead. The design queries hold in both files.
+
+Result of `make verify-crypto`: all 35 query results of this directory match `expect.toml`. Each file takes less than 1 second.
 
 ## Queries and results for the design
 
@@ -38,6 +42,9 @@ ProVerif checks the symbolic security of key rotation after a removal and after 
 | --- | --- | --- | --- |
 | `seal_to_removed.pv` | The epoch record seals the new key to X. | X opens its key set. | key secrecy, `sdata` |
 | `seal_to_old_recovery.pv` | The epoch record seals the new key to R0, not R1. | The holder of the stolen recovery key opens the key set (T9). | key secrecy, `sdata` |
+| `mldsa_broken.pv` | None. The attacker holds the ML-DSA-65 keys of `T` and R1, not the Ed25519 keys. | No attack. | None |
+| `ed_only.pv` | S checks the Ed25519 component only. | The attacker signs an epoch record with the Ed25519 key of `T`, with its own key sealed to S. | `sdata`, `SAccepts ==> TRotates` |
+| `mldsa_only.pv` | S checks the ML-DSA-65 component only, and the attacker holds the ML-DSA-65 keys. | As `ed_only.pv`, with the ML-DSA-65 key. | `sdata`, `SAccepts ==> TRotates` |
 | `epoch_unsigned.pv` | S accepts an epoch record without the signature of T. | The attacker sends an epoch record with its own key sealed to S, and reads the new data. | `sdata`, `SAccepts ==> TRotates` |
 
 A variant in which S skips the possession proof check broke no query. The attacker holds R0, so it can sign any recovery record with or without the proof. The proof protects against a recovery record that names a key that nobody holds, which is a liveness fault, not a secrecy fault. `crates/protocol` checks the proof in the parser.
@@ -48,7 +55,7 @@ A variant in which S skips the possession proof check broke no query. The attack
 - An epoch record that X signs before the block is out of scope. `specs/spacelog` checks that the relay and each engine refuse every record from X after the removal (T8).
 - Old ciphertext stays readable to X and to the holder of R0 (T8, T9). The model does not query it.
 - No probability and no timing.
-- X-Wing and Ed25519 are ideal. Hybrid or combiner flaws are out of scope.
+- X-Wing is ideal. Each signature component is ideal. The model checks that the composite needs both components. It does not check the byte encoding or a flaw that breaks both components.
 
 ## Rust conformance (M7)
 

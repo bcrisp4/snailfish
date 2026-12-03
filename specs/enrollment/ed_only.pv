@@ -1,0 +1,2 @@
+(* Variant vEdOnly. Run: proverif -lib lib.pvl ed_only.pv *)
+process System(vEdOnly)

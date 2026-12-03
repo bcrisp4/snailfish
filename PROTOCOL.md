@@ -12,7 +12,7 @@ Before the first public release, formats can change without notice, and the vect
 | 4. Envelope JSON | Done | `snailfish_protocol::envelope` | `vectors/protocol.json` |
 | 5. Record hash, entry hash and log digest | Done | `snailfish_protocol::hash` | `vectors/protocol.json` |
 | 6. Record payloads | Done | `snailfish_protocol::records` | `vectors/protocol.json`, `vectors/strict-json.json` |
-| 7. Signatures and keys | Done | `snailfish_protocol::sig`, `snailfish_protocol::keys` | `vectors/third_party/`, `vectors/protocol.json` |
+| 7. Signatures and keys | Done (7.4 not yet used by a format) | `snailfish_protocol::sig`, `snailfish_protocol::keys`, `snailfish_protocol::composite` | `vectors/third_party/`, `vectors/protocol.json`, `vectors/composite.json` |
 | 8. Request signatures | Done | `snailfish_protocol::request` | `vectors/http.json` |
 | 9. Recovery key encoding | Done | `snailfish_protocol::recovery` | `vectors/protocol.json`, `vectors/recovery-key.json` |
 | 10. HTTP API | Done (M7 routes) | `snailfish_protocol::wire`, `snailfish-relay` | `vectors/http.json` |
@@ -257,6 +257,41 @@ A key set holds the app keys of one or more epochs, sealed to one recipient.
 - After it opens a key set, a device computes the commitment of each key and checks it against the genesis or epoch record of that epoch.
 - An X-Wing private key is a 32-byte seed. For a device, the seed is 32 random bytes. The public key comes from the seed as `draft-connolly-cfrg-xwing-kem` defines.
 - `vectors/third_party/hpke-rfc9180.json` and `vectors/third_party/hpke-pq.json` check the `hpke` crate. The Go standard library `crypto/hpke` opens the key sets in `vectors/protocol.json`.
+
+### 7.4 Composite signature
+
+Status: not yet used by any format. The level 1 formats sign with Ed25519 alone (7.1). Level 2 (release 0.3.0) uses this construction for each signature (docs/designs/pq-signatures.md, DESIGN.md [WIR-10]).
+
+A composite key holds one ML-DSA-65 key (FIPS 204) and one Ed25519 key (RFC 8032). A composite signature holds one signature from each key. Both signatures sign the same message input `M` with the same label.
+
+```text
+label      = "snailfish.sig.v2"                        16 ASCII bytes
+M          = the signature input of the format
+
+sign_sk    = mldsa_seed || ed_seed                      32 + 32 = 64 bytes
+mldsa_pk   = pkEncode of ML-DSA-65.KeyGen_internal(mldsa_seed)   FIPS 204 Algorithms 6 and 22
+ed_pk      = the Ed25519 public key of ed_seed          RFC 8032 5.1.5
+sign_pk    = mldsa_pk || ed_pk                          1,952 + 32 = 1,984 bytes
+
+mldsa_sig  = ML-DSA-65.Sign(mldsa_sk, M, ctx = label)   FIPS 204 Algorithm 2, 3,309 bytes
+ed_sig     = Ed25519.Sign(ed_sk, frame(label, M))       64 bytes
+sig        = mldsa_sig || ed_sig                        3,309 + 64 = 3,373 bytes
+```
+
+- `mldsa_seed` and `ed_seed` are independent. For a device, each is 32 random bytes from the operating system CSPRNG.
+- ML-DSA-65 signing is pure ML-DSA, not HashML-DSA. It uses the hedged mode: `rnd` is 32 random bytes from the operating system CSPRNG. The vectors use the deterministic mode (`rnd` is 32 zero bytes), so a reader can reproduce each signature.
+
+A verifier accepts `sig` for `sign_pk` and `M` only if all of these hold, in this order:
+
+1. `sign_pk` is 1,984 bytes and `sig` is 3,373 bytes.
+2. `ed_pk` is a canonical Ed25519 public key that is not of small order (7.1).
+3. ML-DSA-65.Verify accepts `mldsa_sig` for `mldsa_pk` over `M` with `ctx = label`. This step refuses a `mldsa_sig` that `sigDecode` (FIPS 204 Algorithm 27) refuses.
+4. Ed25519 `verify_strict` accepts `ed_sig` for `ed_pk` over `frame(label, M)` (7.1).
+
+- `pkDecode` (FIPS 204 Algorithm 23) accepts each 1,952-byte string, so step 1 is the only check of `mldsa_pk`.
+- The `protocol` crate has one verify function that runs all four steps. No code path verifies one component alone.
+- A reader reports the first step that fails: `length` for step 1, `key` for step 2, `signature` for step 3 or 4.
+- `vectors/composite.json` holds valid and invalid cases. `vectors/third_party/acvp-mldsa65.json` holds the NIST ACVP ML-DSA-65 vectors.
 
 ## 8. Request signatures
 

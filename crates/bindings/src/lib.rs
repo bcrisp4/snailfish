@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use snailfish_engine::codec;
-pub use snailfish_engine::codec::{EnrollPayload, Envelope, KeySetInfo, PayloadClass, PayloadInfo};
+pub use snailfish_engine::codec::{
+    CompositeCheck, EnrollPayload, Envelope, KeySetInfo, PayloadClass, PayloadInfo,
+};
 pub use snailfish_engine::enroll::EnrollState;
 pub use snailfish_engine::signin::{SetupToken, TenantSpace};
 pub use snailfish_engine::{
@@ -189,6 +191,15 @@ pub enum PayloadClass {
     Statement,
     UnknownContent,
     UpdateRequired,
+}
+
+/// The result of the composite verifier (`PROTOCOL.md` 7.4).
+#[uniffi::remote(Enum)]
+pub enum CompositeCheck {
+    Valid,
+    BadLength,
+    BadKey,
+    BadSignature,
 }
 
 /// The sync status (DESIGN.md "Sync status").
@@ -761,6 +772,23 @@ pub fn digest_next(prev: &[u8], n: u64, entry_hash: &[u8]) -> Result<Vec<u8>> {
 #[must_use]
 pub fn ed25519_verify(public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool {
     codec::ed25519_verify(public_key, msg, signature)
+}
+
+/// The composite public key of an ML-DSA-65 seed and an Ed25519 seed.
+///
+/// # Errors
+///
+/// [`SnailfishError::Invalid`].
+#[uniffi::export]
+pub fn composite_public_key(mldsa_seed: &[u8], ed_seed: &[u8]) -> Result<Vec<u8>> {
+    Ok(codec::composite_public_key(mldsa_seed, ed_seed)?)
+}
+
+/// Verify a composite ML-DSA-65 and Ed25519 signature over raw bytes.
+#[uniffi::export]
+#[must_use]
+pub fn composite_verify(sign_pk: &[u8], msg: &[u8], sig: &[u8]) -> CompositeCheck {
+    codec::composite_verify(sign_pk, msg, sig)
 }
 
 /// Verify a record signature over the DSSE PAE.
