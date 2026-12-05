@@ -11,7 +11,7 @@
 # Run: docker run -e SNAILFISH_AUTHORITY=sync.example.net -v data:/data -v secrets:/secrets -p 8080:8080 IMAGE
 # The secrets volume holds session.key. Backups do not copy it ([STO-9]).
 
-FROM rust:1.99.1-alpine3.22@sha256:9a744dc47d1ac2a7d17fc3cedfc8b4928b1696dfcba3274ab25bfb40988a9ff0 AS build
+FROM rust:1.100.0-alpine3.22@sha256:f8ddfd4b265d9a9e7fd7c36821af4a55771aee2ac3894294687a66c709319be9 AS build
 # The vendored OpenSSL build needs a C compiler, perl and make.
 RUN apk add --no-cache musl-dev perl make linux-headers
 # cargo-auditable writes the dependency tree into a section of the binary.
@@ -42,7 +42,7 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharin
  && readelf -S /out/snailfish-relay | grep -q '\.dep-v0' \
  && mkdir -p /out/data /out/secrets && chmod 0700 /out/secrets
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 # --link makes each layer independent of the base layers, so a base image
 # update does not change these layers. root owns the binary, so the relay
 # process cannot replace it. Numeric IDs let Kubernetes runAsNonRoot verify
